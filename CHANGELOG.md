@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0] - 2026-03-18
+
+### Added
+- **streaming.rs**: `citations_delta` SSE events now accumulate into `TextBlock.citations` field
+- **status.rs**: yellow `⚠ Nx529` indicator in TUI status bar when consecutive 529 count > 0
+- **bash.rs**: `timeoutMs` camelCase alias in `normalize_bash_input`
+- **glob_tool.rs**: `noIgnore` alias via new `normalize_glob_input()`
+- **notify.rs**: `notify_completion()` — terminal BEL + macOS `osascript` system notification
+- **app.rs**: notification fired on `AssistantDone` when `notifications_enabled` is true
+- **repl.rs**: `notifications_enabled` wired from settings into `App::new()`
+- **types.rs**: `citations: Vec<serde_json::Value>` field on `TextBlock`
+
+### Changed
+- Parity estimate: ~95% → ~99%
+
 ## [0.2.0] - 2026-03-18
 
 ### Added

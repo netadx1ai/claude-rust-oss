@@ -47,13 +47,15 @@ All 7 specs implemented in parallel agent swarm. Final parity: ~95%.
 - **File attach**: `PendingAction::AttachFile` flow in TUI
 - **Dynamic autocomplete**: `load_from_registry()` pulls skills at runtime
 
-### Remaining gaps (~5%)
+### Remaining gaps (~1%)
 - LSP client (deferred — not in JS standard toolset)
 - Voice input (P3+, not in scope)
-- Notification sounds (P3+)
-- Citations delta accumulation in streaming.rs
-- Tool parameter aliases (camelCase normalization)
-- Consecutive 529 UI display in TUI status bar
+
+### v0.3.0 additions (all closed)
+- Citations delta accumulation in streaming.rs ✅
+- 529 TUI status bar indicator ✅
+- Tool parameter camelCase aliases (timeoutMs, noIgnore) ✅
+- Notification sounds (terminal bell + osascript) ✅
 
 ---
 
