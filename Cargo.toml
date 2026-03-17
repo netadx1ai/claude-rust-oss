@@ -68,7 +68,10 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 base64 = "0.22"
+image = "0.25"
+cron = "0.13"
 sha2 = "0.10"
+p256 = { version = "0.13", features = ["ecdsa", "jwk", "pem"] }
 which = "7"
 shell-escape = "0.1"
 strip-ansi-escapes = "0.2"

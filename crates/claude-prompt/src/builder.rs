@@ -231,6 +231,30 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
     blocks
 }
 
+/// Generate context-aware tool description appended to static description.
+///
+/// Mirrors the `nR1()` function in the JS bundle that enriches tool descriptions
+/// with environment-specific context such as the current working directory.
+pub fn enrich_tool_description(tool_name: &str, base_description: &str, cwd: &str) -> String {
+    let mut extra = String::new();
+
+    match tool_name {
+        "Bash" => {
+            extra.push_str(&format!("\nCurrent working directory: {}", cwd));
+        }
+        "Glob" | "Grep" | "Read" | "Edit" | "Write" => {
+            extra.push_str(&format!("\nProject root: {}", cwd));
+        }
+        _ => {}
+    }
+
+    if extra.is_empty() {
+        base_description.to_string()
+    } else {
+        format!("{}{}", base_description, extra)
+    }
+}
+
 /// Auto-memory content section (the user's saved memories).
 fn auto_memory_content_section(content: &Option<String>) -> Option<String> {
     content.as_ref().map(|memory| {

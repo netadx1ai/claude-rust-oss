@@ -173,7 +173,11 @@ impl Tool for BashTool {
 }
 
 impl BashTool {
-    /// Build the shell command, optionally wrapped in sandbox-exec on macOS.
+    /// Build the shell command, optionally wrapped in a platform sandbox.
+    ///
+    /// - macOS: wraps with `sandbox-exec` (seatbelt profile)
+    /// - Linux: wraps with `unshare` for namespace isolation (network + PID)
+    /// - Other: runs unsandboxed
     ///
     /// Uses the shell resolved from `ToolContext` (preferred_shell > SHELL env > bash).
     fn build_command(
@@ -195,6 +199,8 @@ impl BashTool {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
             cmd
+        } else if cfg!(target_os = "linux") && !disable_sandbox {
+            build_linux_sandbox_command(command, shell, cwd)
         } else {
             let mut cmd = tokio::process::Command::new(shell);
             cmd.arg("-c")
@@ -215,6 +221,7 @@ impl BashTool {
         ctx: &ToolContext,
     ) -> Result<ToolResult> {
         let shell = ctx.resolve_shell();
+        let use_token_saver = ctx.token_saver;
         let mut cmd = self.build_command(command, &cwd, disable_sandbox, &shell);
         let mut child = cmd.spawn()?;
 
@@ -243,8 +250,12 @@ impl BashTool {
                 let status = status?;
                 let stdout_bytes = stdout_task.await.unwrap_or_default();
                 let stderr_bytes = stderr_task.await.unwrap_or_default();
-                let stdout = truncate_output(&stdout_bytes);
+                let mut stdout = truncate_output(&stdout_bytes);
                 let stderr = truncate_output(&stderr_bytes);
+                // Apply token-saver compression to stdout if enabled.
+                if use_token_saver {
+                    stdout = token_save_output(&stdout);
+                }
                 format_command_output(status.code(), &stdout, &stderr)
             }
             _ = tokio::time::sleep(timeout_duration) => {
@@ -387,6 +398,26 @@ fn truncate_output(bytes: &[u8]) -> String {
     }
 }
 
+/// Compress output for token-saver mode: keep first 500 + last 500 chars.
+///
+/// If the output exceeds 2000 chars, the middle is replaced with a notice
+/// indicating how many characters were omitted. This helps reduce token usage
+/// when the model does not need the full output.
+fn token_save_output(s: &str) -> String {
+    const THRESHOLD: usize = 2000;
+    const KEEP: usize = 500;
+    if s.len() <= THRESHOLD {
+        return s.to_string();
+    }
+    let omitted = s.len() - KEEP * 2;
+    format!(
+        "{}\n[...{} chars omitted...]\n{}",
+        &s[..KEEP],
+        omitted,
+        &s[s.len() - KEEP..]
+    )
+}
+
 /// Write `bytes` to a temporary file and return `(path, size)`.
 /// Returns `None` if the write fails (non-fatal).
 fn persist_large_output(bytes: &[u8]) -> Option<(String, usize)> {
@@ -456,6 +487,46 @@ fn format_command_output(code: Option<i32>, stdout: &str, stderr: &str) -> ToolR
     } else {
         ToolResult::Text(output)
     }
+}
+
+/// Build a Linux namespace-isolated command using `unshare`.
+///
+/// Uses `unshare --net --pid --fork --map-root-user` to isolate the command
+/// into a new network namespace (no network), new PID namespace, and map
+/// the current user to root within the namespace.
+///
+/// This is a best-effort sandbox — it requires Linux kernel support for
+/// user namespaces (generally available on modern kernels). If `unshare`
+/// is not available or namespace creation fails, the command will fail
+/// with a descriptive error.
+#[cfg(target_os = "linux")]
+fn build_linux_sandbox_command(cmd: &str, shell: &str, cwd: &std::path::PathBuf) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("unshare");
+    command
+        .arg("--net")           // new network namespace (no network access)
+        .arg("--pid")           // new PID namespace
+        .arg("--fork")          // fork after setting up namespaces
+        .arg("--map-root-user") // map current user to root in namespace
+        .arg(shell)
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
+/// Fallback for non-Linux platforms: runs the command without namespace isolation.
+#[cfg(not(target_os = "linux"))]
+fn build_linux_sandbox_command(cmd: &str, shell: &str, cwd: &std::path::PathBuf) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(shell);
+    command
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
 }
 
 /// Options controlling the seatbelt sandbox profile.
@@ -628,4 +699,37 @@ fn extract_image_from_output(text: &str) -> Option<ContentBlock> {
     Some(ContentBlock::Image {
         source: crate::ImageSource { media_type, data },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_token_save_output_short_string_unchanged() {
+        let short = "hello world";
+        assert_eq!(token_save_output(short), short);
+    }
+
+    #[test]
+    fn test_token_save_output_at_threshold_unchanged() {
+        let at_threshold = "a".repeat(2000);
+        assert_eq!(token_save_output(&at_threshold), at_threshold);
+    }
+
+    #[test]
+    fn test_token_save_output() {
+        let long = "a".repeat(3000);
+        let result = token_save_output(&long);
+        assert!(result.contains("[...2000 chars omitted...]"));
+        assert_eq!(&result[..500], &"a".repeat(500));
+    }
+
+    #[test]
+    fn test_token_save_output_preserves_tail() {
+        let long = "a".repeat(3000);
+        let result = token_save_output(&long);
+        // The last 500 chars of the original should appear at the end.
+        assert!(result.ends_with(&"a".repeat(500)));
+    }
 }

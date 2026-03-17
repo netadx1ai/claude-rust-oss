@@ -36,7 +36,7 @@ pub use dirs::{claude_dir, ensure_dirs, project_dir, session_dir};
 pub use env::EnvVars;
 pub use memory::{Memory, MemoryIndex, MemoryType};
 pub use models::{ModelId, ModelInfo};
-pub use plugin::{PluginManifest, PluginServer, PluginTool, PluginPrompt};
+pub use plugin::{PluginManifest, PluginManager, PluginPrompt, PluginServer, PluginState, PluginTool};
 pub use session::{SessionMessage, SessionMetadata, SessionStore};
 pub use settings::{Settings, SettingsManager, SettingsTier};
 pub use state::AppState;

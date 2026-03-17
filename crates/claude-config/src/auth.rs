@@ -415,6 +415,151 @@ async fn exchange_code(
     })
 }
 
+// ---------------------------------------------------------------------------
+// DPoP (Demonstrating Proof-of-Possession) support
+// ---------------------------------------------------------------------------
+
+/// DPoP key pair for Demonstrating Proof-of-Possession (RFC 9449).
+///
+/// Used with enterprise SSO OAuth flows to bind access tokens to a
+/// client-generated P-256 ECDSA key pair.
+#[derive(Clone)]
+pub struct DpopKeyPair {
+    signing_key: p256::ecdsa::SigningKey,
+    /// JWK (JSON Web Key) representation of the public key.
+    pub public_jwk: serde_json::Value,
+}
+
+impl DpopKeyPair {
+    /// Generate a new P-256 DPoP key pair.
+    pub fn generate() -> anyhow::Result<Self> {
+        use p256::ecdsa::SigningKey;
+        // Use the OsRng from the rand_core version that p256 depends on (0.6),
+        // accessed through elliptic_curve's re-export, to avoid version mismatch.
+        let signing_key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let verifying_key = p256::ecdsa::VerifyingKey::from(&signing_key);
+
+        // Build JWK representation of the public key.
+        let point = verifying_key.to_encoded_point(false);
+        let x = URL_SAFE_NO_PAD.encode(point.x().ok_or_else(|| anyhow::anyhow!("missing x coordinate"))?);
+        let y = URL_SAFE_NO_PAD.encode(point.y().ok_or_else(|| anyhow::anyhow!("missing y coordinate"))?);
+
+        let public_jwk = serde_json::json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "x": x,
+            "y": y
+        });
+
+        Ok(Self { signing_key, public_jwk })
+    }
+
+    /// Generate a DPoP proof JWT for a given HTTP method and URI.
+    ///
+    /// The returned JWT string can be sent as the value of the `DPoP` HTTP header.
+    pub fn create_proof(&self, http_method: &str, http_uri: &str) -> anyhow::Result<String> {
+        use p256::ecdsa::signature::Signer;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .context("system clock before UNIX epoch")?
+            .as_secs();
+
+        let header = serde_json::json!({
+            "alg": "ES256",
+            "typ": "dpop+jwt",
+            "jwk": self.public_jwk
+        });
+
+        let payload = serde_json::json!({
+            "jti": uuid::Uuid::new_v4().to_string(),
+            "htm": http_method.to_uppercase(),
+            "htu": http_uri,
+            "iat": now,
+            "exp": now + 120
+        });
+
+        // Base64url-encode header and payload.
+        let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_string(&header)?);
+        let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_string(&payload)?);
+
+        let signing_input = format!("{}.{}", header_b64, payload_b64);
+
+        // Sign with P-256 ECDSA.
+        let signature: p256::ecdsa::Signature = self.signing_key.sign(signing_input.as_bytes());
+        let sig_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes().as_slice());
+
+        Ok(format!("{}.{}", signing_input, sig_b64))
+    }
+
+    /// Serialize the signing key as SEC1 PEM for persistent storage.
+    pub fn to_pem(&self) -> anyhow::Result<String> {
+        use p256::pkcs8::EncodePrivateKey;
+        self.signing_key
+            .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+            .map(|p| p.to_string())
+            .map_err(|e| anyhow::anyhow!("failed to encode DPoP key as PEM: {e}"))
+    }
+
+    /// Deserialize a signing key from SEC1 PEM.
+    pub fn from_pem(pem: &str) -> anyhow::Result<Self> {
+        use p256::pkcs8::DecodePrivateKey;
+        let signing_key = p256::ecdsa::SigningKey::from_pkcs8_pem(pem)
+            .map_err(|e| anyhow::anyhow!("failed to decode DPoP PEM key: {e}"))?;
+        let verifying_key = p256::ecdsa::VerifyingKey::from(&signing_key);
+        let point = verifying_key.to_encoded_point(false);
+        let x = URL_SAFE_NO_PAD.encode(point.x().ok_or_else(|| anyhow::anyhow!("missing x coordinate"))?);
+        let y = URL_SAFE_NO_PAD.encode(point.y().ok_or_else(|| anyhow::anyhow!("missing y coordinate"))?);
+        let public_jwk = serde_json::json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "x": x,
+            "y": y
+        });
+        Ok(Self { signing_key, public_jwk })
+    }
+}
+
+impl std::fmt::Debug for DpopKeyPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DpopKeyPair")
+            .field("public_jwk", &self.public_jwk)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Authentication state that can carry an optional DPoP key pair for
+/// enterprise SSO flows.
+#[derive(Debug, Clone)]
+pub struct AuthState {
+    /// The active resolved credential.
+    pub credential: AuthCredential,
+    /// Optional DPoP key pair bound to this session.
+    pub dpop_key: Option<DpopKeyPair>,
+}
+
+impl AuthState {
+    /// Create an `AuthState` from a resolved credential, without DPoP.
+    pub fn new(credential: AuthCredential) -> Self {
+        Self { credential, dpop_key: None }
+    }
+
+    /// Attach a DPoP key pair to this auth state.
+    pub fn with_dpop(mut self, key: DpopKeyPair) -> Self {
+        self.dpop_key = Some(key);
+        self
+    }
+
+    /// Generate a DPoP proof for the next outbound request, if a DPoP key is
+    /// configured.
+    pub fn dpop_proof(&self, http_method: &str, http_uri: &str) -> anyhow::Result<Option<String>> {
+        match &self.dpop_key {
+            Some(key) => key.create_proof(http_method, http_uri).map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
 // Inline minimal URL-encoding helper to avoid adding a full `url` crate.
 mod urlencoding {
     pub fn encode(input: &str) -> String {

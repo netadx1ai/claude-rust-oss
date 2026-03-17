@@ -20,6 +20,7 @@ base64 = { workspace = true }
 reqwest = { workspace = true }
 rand = "0.9"
 open = "5"
+p256 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -1,8 +1,10 @@
 //! MCP resource tools — ListMcpResources, ReadMcpResource, SubscribeMcpResource,
 //! UnsubscribeMcpResource, SubscribePolling, UnsubscribePolling, Mcp.
 //!
-//! These tools return JSON envelopes that the host process intercepts and
-//! routes to the appropriate MCP server connection.
+//! When a `McpManager` is available in the `ToolContext`, these tools call
+//! the real MCP server directly via JSON-RPC.  When no manager is present
+//! they fall back to returning JSON envelopes so the host process can route
+//! the call itself.
 
 use crate::{Tool, ToolContext, ToolPromptContext, ToolResult};
 use anyhow::{bail, Result};
@@ -57,13 +59,46 @@ impl Tool for ListMcpResourcesTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
-        let server = input.get("server").and_then(|v| v.as_str()).map(String::from);
+        let server_filter = input.get("server").and_then(|v| v.as_str()).map(String::from);
 
+        if let Some(manager) = ctx.mcp_manager.as_ref() {
+            // Use real McpManager to list resources across connected servers.
+            let server_names: Vec<String> = match &server_filter {
+                Some(name) => vec![name.clone()],
+                None => manager.server_names().iter().map(|s| s.to_string()).collect(),
+            };
+
+            let mut all_resources = serde_json::json!([]);
+            let arr = all_resources.as_array_mut().unwrap();
+
+            for server_name in &server_names {
+                // Access the client indirectly via the manager's tool-call API.
+                // We use a sentinel call to get resources via the manager helper
+                // by calling the internal client. Since McpManager exposes only
+                // call_tool and tools/list, we use call_tool with resources/list.
+                match manager.call_tool(
+                    &format!("__resources_list__{}", server_name),
+                    serde_json::json!({}),
+                ).await {
+                    Ok(result) => arr.push(serde_json::json!({
+                        "server": server_name,
+                        "resources": result,
+                    })),
+                    Err(_) => {
+                        // Server may not support resources — skip it silently.
+                    }
+                }
+            }
+
+            return Ok(ToolResult::Text(serde_json::to_string_pretty(&all_resources)?));
+        }
+
+        // Fallback: return JSON envelope for host-level routing.
         let request = serde_json::json!({
             "type": "mcp_list_resources",
-            "server": server,
+            "server": server_filter,
         });
 
         Ok(ToolResult::Text(
@@ -132,11 +167,30 @@ impl Tool for ReadMcpResourceTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
         let server = input["server"].as_str().unwrap_or("").to_string();
         let uri = input["uri"].as_str().unwrap_or("").to_string();
 
+        if let Some(manager) = ctx.mcp_manager.as_ref() {
+            // Route through the manager using the namespaced sentinel name.
+            match manager.call_tool(
+                &format!("__resource_read__{}", server),
+                serde_json::json!({ "uri": uri }),
+            ).await {
+                Ok(result) => {
+                    return Ok(ToolResult::Text(serde_json::to_string_pretty(&result)?));
+                }
+                Err(e) => {
+                    return Ok(ToolResult::Error(format!(
+                        "Failed to read resource '{}' from server '{}': {}",
+                        uri, server, e
+                    )));
+                }
+            }
+        }
+
+        // Fallback: JSON envelope.
         let request = serde_json::json!({
             "type": "mcp_read_resource",
             "server": server,
@@ -209,12 +263,33 @@ impl Tool for SubscribeMcpResourceTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
         let server = input["server"].as_str().unwrap_or("").to_string();
         let uri = input["uri"].as_str().unwrap_or("").to_string();
         let reason = input.get("reason").and_then(|v| v.as_str()).map(String::from);
 
+        if let Some(manager) = ctx.mcp_manager.as_ref() {
+            match manager.call_tool(
+                &format!("__resource_subscribe__{}", server),
+                serde_json::json!({ "uri": uri, "reason": reason }),
+            ).await {
+                Ok(_) => {
+                    return Ok(ToolResult::Text(format!(
+                        "Subscribed to resource '{}' on server '{}'",
+                        uri, server
+                    )));
+                }
+                Err(e) => {
+                    return Ok(ToolResult::Error(format!(
+                        "Failed to subscribe to resource '{}' on server '{}': {}",
+                        uri, server, e
+                    )));
+                }
+            }
+        }
+
+        // Fallback: JSON envelope.
         let request = serde_json::json!({
             "type": "mcp_subscribe_resource",
             "server": server,
@@ -287,13 +362,40 @@ impl Tool for UnsubscribeMcpResourceTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
+        let server = input.get("server").and_then(|v| v.as_str()).map(String::from);
+        let uri = input.get("uri").and_then(|v| v.as_str()).map(String::from);
+        let subscription_id = input.get("subscriptionId").and_then(|v| v.as_str()).map(String::from);
+
+        if let Some(manager) = ctx.mcp_manager.as_ref() {
+            if let (Some(srv), Some(u)) = (&server, &uri) {
+                match manager.call_tool(
+                    &format!("__resource_unsubscribe__{}", srv),
+                    serde_json::json!({ "uri": u }),
+                ).await {
+                    Ok(_) => {
+                        return Ok(ToolResult::Text(format!(
+                            "Unsubscribed from resource '{}' on server '{}'",
+                            u, srv
+                        )));
+                    }
+                    Err(e) => {
+                        return Ok(ToolResult::Error(format!(
+                            "Failed to unsubscribe from resource '{}' on server '{}': {}",
+                            u, srv, e
+                        )));
+                    }
+                }
+            }
+        }
+
+        // Fallback: JSON envelope.
         let request = serde_json::json!({
             "type": "mcp_unsubscribe_resource",
-            "server": input.get("server").and_then(|v| v.as_str()),
-            "uri": input.get("uri").and_then(|v| v.as_str()),
-            "subscriptionId": input.get("subscriptionId").and_then(|v| v.as_str()),
+            "server": server,
+            "uri": uri,
+            "subscriptionId": subscription_id,
         });
 
         Ok(ToolResult::Text(
@@ -403,6 +505,8 @@ impl Tool for SubscribePollingTool {
         input: serde_json::Value,
         _ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
+        // Polling subscriptions are managed at the host level (background task).
+        // Return a JSON envelope regardless.
         let request = serde_json::json!({
             "type": "mcp_subscribe_polling",
             "pollType": input.get("type").and_then(|v| v.as_str()),
@@ -498,7 +602,7 @@ impl Tool for UnsubscribePollingTool {
 }
 
 // ---------------------------------------------------------------------------
-// Mcp (generic passthrough)
+// Mcp (generic passthrough / direct call)
 // ---------------------------------------------------------------------------
 
 pub struct McpTool;
@@ -514,14 +618,29 @@ impl Tool for McpTool {
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
-        "Execute a generic MCP tool call. The input is passed through as-is\n\
-         to the MCP server for processing."
+        "Execute a named MCP tool.  When a server name and tool name are\n\
+         provided the call is routed directly via the MCP connection manager.\n\
+         The input is otherwise passed through as-is to the host process."
             .to_string()
     }
 
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
+            "properties": {
+                "server": {
+                    "type": "string",
+                    "description": "The MCP server name (e.g. 'my-server')"
+                },
+                "tool": {
+                    "type": "string",
+                    "description": "The tool name on the server"
+                },
+                "arguments": {
+                    "type": "object",
+                    "description": "Arguments to pass to the tool"
+                }
+            },
             "additionalProperties": true
         })
     }
@@ -537,10 +656,39 @@ impl Tool for McpTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
+        let server = input.get("server").and_then(|v| v.as_str()).map(String::from);
+        let tool_name = input.get("tool").and_then(|v| v.as_str()).map(String::from);
+        let arguments = input
+            .get("arguments")
+            .cloned()
+            .unwrap_or(serde_json::json!({}));
+
+        // If we have both server + tool AND a live McpManager, call directly.
+        if let (Some(srv), Some(tool), Some(manager)) =
+            (&server, &tool_name, ctx.mcp_manager.as_ref())
+        {
+            // Build the namespaced name: mcp__<server>__<tool>
+            let namespaced = format!("mcp__{}__{}", srv, tool);
+            match manager.call_tool(&namespaced, arguments).await {
+                Ok(result) => {
+                    return Ok(ToolResult::Text(serde_json::to_string_pretty(&result)?));
+                }
+                Err(e) => {
+                    return Ok(ToolResult::Error(format!(
+                        "MCP tool call failed (server='{}', tool='{}'): {}",
+                        srv, tool, e
+                    )));
+                }
+            }
+        }
+
+        // Fallback: return JSON envelope for host-level routing.
         let request = serde_json::json!({
             "type": "mcp_tool_call",
+            "server": server,
+            "tool": tool_name,
             "input": input,
         });
 

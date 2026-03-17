@@ -9,6 +9,7 @@
 //! The retry wrapper sits between the API client and the caller, transparently
 //! retrying failed requests according to the configured policy.
 
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,47 @@ use crate::error::Error;
 use crate::request::MessagesRequest;
 use crate::streaming::SseStream;
 use crate::types::Message;
+
+// ---------------------------------------------------------------------------
+// Global consecutive 529 counter
+// ---------------------------------------------------------------------------
+
+/// Global counter tracking consecutive 529 (overloaded) errors across API calls.
+///
+/// This counter is incremented each time a 529 is encountered and reset to 0
+/// whenever a successful response is received. It is used to apply progressive
+/// backoff multipliers when the API is persistently overloaded.
+static CONSECUTIVE_529_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Increment the consecutive 529 error counter.
+pub fn increment_529_count() {
+    CONSECUTIVE_529_COUNT.fetch_add(1, AtomicOrdering::Relaxed);
+}
+
+/// Reset the consecutive 529 counter to 0 (call on successful response).
+pub fn reset_529_count() {
+    CONSECUTIVE_529_COUNT.store(0, AtomicOrdering::Relaxed);
+}
+
+/// Get the current consecutive 529 count.
+pub fn get_529_count() -> u32 {
+    CONSECUTIVE_529_COUNT.load(AtomicOrdering::Relaxed)
+}
+
+/// Compute an extra backoff multiplier based on consecutive 529 errors.
+///
+/// - 0–1 consecutive: 1× (normal)
+/// - 2–3 consecutive: 2×
+/// - 4+  consecutive: 4×
+fn backoff_multiplier_for_529_count(count: u32) -> f64 {
+    if count >= 4 {
+        4.0
+    } else if count >= 2 {
+        2.0
+    } else {
+        1.0
+    }
+}
 
 // ---------------------------------------------------------------------------
 // RetryConfig
@@ -66,6 +108,8 @@ impl RetryConfig {
     /// Calculate the backoff duration for the given attempt number.
     ///
     /// Uses exponential backoff with jitter: `base * multiplier^attempt + jitter`.
+    /// An additional multiplier is applied based on consecutive 529 errors:
+    /// - 0–1: 1× (normal), 2–3: 2×, 4+: 4×.
     fn backoff_for(&self, attempt: u32) -> Duration {
         let base = self.initial_backoff.as_secs_f64()
             * self.backoff_multiplier.powi(attempt as i32);
@@ -73,7 +117,9 @@ impl RetryConfig {
 
         // Add up to 25% jitter to avoid thundering herd.
         let jitter = capped * 0.25 * rand_f64();
-        Duration::from_secs_f64(capped + jitter)
+        let extra_multiplier = backoff_multiplier_for_529_count(get_529_count());
+        Duration::from_secs_f64((capped + jitter) * extra_multiplier)
+            .min(self.max_backoff * 4) // hard cap at 4× max_backoff
     }
 }
 
@@ -185,10 +231,19 @@ impl RetryWrapper {
 
             match self.client.messages_stream(&request).await {
                 Ok(stream) => {
+                    // Successful response: reset the consecutive 529 counter.
+                    reset_529_count();
                     return Ok(stream);
                 }
                 Err(e) => {
                     consecutive_failures += 1;
+
+                    // Track consecutive 529 (overloaded) errors.
+                    if let Error::Api(ref api_err) = e {
+                        if api_err.is_overloaded() {
+                            increment_529_count();
+                        }
+                    }
 
                     // Check if the error is retryable.
                     if !e.is_retryable() || attempt == self.config.max_retries {
@@ -270,10 +325,19 @@ impl RetryWrapper {
 
             match self.client.messages(&request).await {
                 Ok(message) => {
+                    // Successful response: reset the consecutive 529 counter.
+                    reset_529_count();
                     return Ok(message);
                 }
                 Err(e) => {
                     consecutive_failures += 1;
+
+                    // Track consecutive 529 (overloaded) errors.
+                    if let Error::Api(ref api_err) = e {
+                        if api_err.is_overloaded() {
+                            increment_529_count();
+                        }
+                    }
 
                     if !e.is_retryable() || attempt == self.config.max_retries {
                         return Err(e);

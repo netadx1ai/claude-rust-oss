@@ -26,6 +26,8 @@ fn make_context(cwd: &std::path::Path) -> ToolContext {
         preferred_shell: None,
         agent_spawner: None,
         denied_path_patterns: vec![],
+        mcp_manager: None,
+        token_saver: false,
     }
 }
 

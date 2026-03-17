@@ -23,6 +23,134 @@ fn safe_filename(name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// CronScheduler
+// ---------------------------------------------------------------------------
+
+use cron::Schedule;
+use std::str::FromStr;
+use tokio::process::Command as TokioCommand;
+
+pub struct CronScheduler;
+
+impl CronScheduler {
+    /// Start the background cron scheduler. Returns a JoinHandle.
+    pub fn start(shell: String) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
+            loop {
+                interval.tick().await;
+                if let Err(e) = Self::run_due_jobs(&shell).await {
+                    tracing::error!("Cron scheduler error: {}", e);
+                }
+            }
+        })
+    }
+
+    async fn run_due_jobs(shell: &str) -> anyhow::Result<()> {
+        let crons_dir = crons_dir()?;
+        if !crons_dir.exists() {
+            return Ok(());
+        }
+        let mut entries = tokio::fs::read_dir(&crons_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Err(e) = Self::process_cron_file(&path, shell).await {
+                tracing::warn!("Failed to process cron {:?}: {}", path, e);
+            }
+        }
+        Ok(())
+    }
+
+    async fn process_cron_file(path: &std::path::Path, shell: &str) -> anyhow::Result<()> {
+        let content = tokio::fs::read_to_string(path).await?;
+        let job: serde_json::Value = serde_json::from_str(&content)?;
+
+        let schedule_str = job["schedule"].as_str().unwrap_or("@daily");
+        let command = match job["command"].as_str() {
+            Some(c) => c.to_string(),
+            None => return Ok(()),
+        };
+        let name = job["name"].as_str().unwrap_or("unknown").to_string();
+
+        // Parse cron schedule
+        let schedule = Schedule::from_str(schedule_str)
+            .map_err(|e| anyhow::anyhow!("Invalid cron expression '{}': {}", schedule_str, e))?;
+
+        // Check last run time from log
+        let log_path = path.with_extension("log");
+        let last_run = Self::read_last_run(&log_path).await;
+
+        // Check if due: find next occurrence after last_run (or epoch)
+        let last_run_dt = last_run.unwrap_or_else(|| {
+            chrono::DateTime::<chrono::Utc>::from(std::time::UNIX_EPOCH)
+        });
+        let next_fire = schedule.after(&last_run_dt).next();
+
+        let now = chrono::Utc::now();
+        if let Some(next) = next_fire {
+            if next <= now {
+                Self::fire_job(&name, &command, shell, &log_path).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_last_run(log_path: &std::path::Path) -> Option<chrono::DateTime<chrono::Utc>> {
+        let content = tokio::fs::read_to_string(log_path).await.ok()?;
+        // Last line has format: "LAST_RUN=<rfc3339>"
+        for line in content.lines().rev() {
+            if let Some(ts) = line.strip_prefix("LAST_RUN=") {
+                return ts.parse::<chrono::DateTime<chrono::Utc>>().ok();
+            }
+        }
+        None
+    }
+
+    async fn fire_job(
+        name: &str,
+        command: &str,
+        shell: &str,
+        log_path: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        let now = chrono::Utc::now();
+        let output = TokioCommand::new(shell)
+            .arg("-c")
+            .arg(command)
+            .output()
+            .await?;
+
+        let exit_code = output.status.code().unwrap_or(-1);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        let log_entry = format!(
+            "\n--- {} fired at {} ---\nExit: {}\nStdout:\n{}\nStderr:\n{}\nLAST_RUN={}\nLAST_EXIT_CODE={}\n",
+            name,
+            now.to_rfc3339(),
+            exit_code,
+            stdout,
+            stderr,
+            now.to_rfc3339(),
+            exit_code
+        );
+
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+            .await?;
+        use tokio::io::AsyncWriteExt;
+        file.write_all(log_entry.as_bytes()).await?;
+
+        tracing::info!("Cron job '{}' fired, exit={}", name, exit_code);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CronCreate
 // ---------------------------------------------------------------------------
 
