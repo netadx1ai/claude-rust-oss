@@ -205,6 +205,10 @@ impl InputState {
             }
             KeyCode::Esc if self.vim_mode => {
                 self.vim_normal = true;
+                // Vim: entering normal mode from insert moves cursor back one.
+                if self.cursor_col > 0 {
+                    self.cursor_col -= 1;
+                }
                 None
             }
             _ => None,

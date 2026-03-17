@@ -48,6 +48,9 @@ impl TranscriptEntry {
             Message::Thinking { text, .. } => {
                 ("thinking".to_string(), text.clone())
             }
+            Message::Image { media_type, data } => {
+                ("image".to_string(), format!("[image/{media_type} {} bytes]", data.len()))
+            }
         };
 
         let preview = if full_content.len() > 100 {

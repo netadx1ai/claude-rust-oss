@@ -52,6 +52,13 @@ pub enum AgentEvent {
     ModelInfo(String),
     /// An error occurred in the agent layer.
     Error(String),
+    /// An inline image to display (base64-encoded).
+    Image {
+        media_type: String,
+        data: String,
+    },
+    /// The user's diff decision (true = accept, false = reject).
+    DiffResponse(bool),
 }
 
 /// Unified event type consumed by the main TUI loop.
