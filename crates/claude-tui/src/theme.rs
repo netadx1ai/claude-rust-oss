@@ -136,6 +136,30 @@ pub struct ThemeColors {
     pub code_bg: Color,
     /// Code block foreground (override).
     pub code_fg: Color,
+    /// Code block text color (JS: code_text).
+    pub code_text: Color,
+    /// Code block border color.
+    pub code_border: Color,
+    /// Language label in code block header.
+    pub code_language: Color,
+
+    // ── Input area ────────────────────────────────────────────────────
+    /// Input area background.
+    pub input_bg: Color,
+    /// Input area border.
+    pub input_border: Color,
+    /// Cursor color.
+    pub cursor: Color,
+
+    // ── Diff (JS-named aliases) ────────────────────────────────────────
+    /// Diff added line color (JS: diff_added).
+    pub diff_added: Color,
+    /// Diff removed line color (JS: diff_removed).
+    pub diff_removed: Color,
+    /// Unchanged diff context line color.
+    pub diff_context: Color,
+    /// Diff file header color.
+    pub diff_header: Color,
 
     // ── Header ────────────────────────────────────────────────────────
     /// Header / title.
@@ -213,6 +237,16 @@ impl ThemeColors {
             status_fg: Color::White,
             code_bg: Color::Rgb(30, 30, 46),
             code_fg: Color::LightCyan,
+            code_text: Color::LightCyan,
+            code_border: Color::Rgb(60, 60, 80),
+            code_language: Color::DarkGray,
+            input_bg: Color::Reset,
+            input_border: Color::DarkGray,
+            cursor: Color::Cyan,
+            diff_added: Color::Green,
+            diff_removed: Color::Red,
+            diff_context: Color::DarkGray,
+            diff_header: Color::Cyan,
             header: Color::Cyan,
             header_bg: Color::Reset,
             spinner: Color::Cyan,
@@ -258,6 +292,16 @@ impl ThemeColors {
             status_fg: Color::Black,
             code_bg: Color::Rgb(240, 240, 240),
             code_fg: Color::DarkGray,
+            code_text: Color::DarkGray,
+            code_border: Color::Gray,
+            code_language: Color::Gray,
+            input_bg: Color::Reset,
+            input_border: Color::Gray,
+            cursor: Color::Blue,
+            diff_added: Color::Green,
+            diff_removed: Color::Red,
+            diff_context: Color::Gray,
+            diff_header: Color::Blue,
             header: Color::Blue,
             header_bg: Color::Reset,
             spinner: Color::Blue,
@@ -303,6 +347,16 @@ impl ThemeColors {
             status_fg: Color::White,
             code_bg: Color::Rgb(30, 30, 46),
             code_fg: Color::LightBlue,
+            code_text: Color::LightBlue,
+            code_border: Color::Rgb(40, 40, 80),
+            code_language: Color::DarkGray,
+            input_bg: Color::Reset,
+            input_border: Color::DarkGray,
+            cursor: Color::LightBlue,
+            diff_added: Color::LightBlue,
+            diff_removed: Color::LightMagenta,
+            diff_context: Color::DarkGray,
+            diff_header: Color::LightBlue,
             header: Color::LightBlue,
             header_bg: Color::Reset,
             spinner: Color::LightBlue,
@@ -348,6 +402,16 @@ impl ThemeColors {
             status_fg: Color::Black,
             code_bg: Color::Rgb(240, 240, 240),
             code_fg: Color::DarkGray,
+            code_text: Color::DarkGray,
+            code_border: Color::Gray,
+            code_language: Color::Gray,
+            input_bg: Color::Reset,
+            input_border: Color::Gray,
+            cursor: Color::Blue,
+            diff_added: Color::Blue,
+            diff_removed: Color::Magenta,
+            diff_context: Color::Gray,
+            diff_header: Color::Blue,
             header: Color::Blue,
             header_bg: Color::Reset,
             spinner: Color::Blue,
@@ -444,6 +508,9 @@ mod tests {
             colors.fast_mode,
             colors.status_bg, colors.status_fg,
             colors.code_bg, colors.code_fg,
+            colors.code_text, colors.code_border, colors.code_language,
+            colors.input_bg, colors.input_border, colors.cursor,
+            colors.diff_added, colors.diff_removed, colors.diff_context, colors.diff_header,
             colors.header, colors.header_bg, colors.spinner,
             colors.border, colors.border_focused,
             colors.selection_bg, colors.selection_fg,

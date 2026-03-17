@@ -160,14 +160,14 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     // perm_tx  -> _perm_rx  : permission responses from TUI to agent
     let (user_tx, mut user_rx) = mpsc::unbounded_channel::<String>();
     let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
-    let (perm_tx, mut _perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
+    let (perm_tx, mut perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
 
     // -- 13. Set up terminal -------------------------------------------------
     let terminal = App::setup_terminal().context("failed to initialise terminal")?;
 
     // -- 14. Build the TUI App -----------------------------------------------
     let notifications_enabled = settings.notifications_enabled.unwrap_or(false);
-    let mut app = App::new(theme, vim_mode, user_tx, perm_tx, notifications_enabled);
+    let mut app = App::new_with_abort(theme, vim_mode, user_tx, perm_tx, notifications_enabled, abort.clone());
     app.status.model = model.to_string();
 
     // Populate autocomplete with skills from the registry so that `/` shows
@@ -194,6 +194,18 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
 
     // -- 15. Fork handling (--fork) -------------------------------------------
     let fork_session_id = cli.fork.clone();
+
+    // -- 15b. Drain permission responses from TUI ----------------------------
+    //
+    // perm_rx receives (tool_id, PermissionResponse) pairs from the TUI when
+    // the user responds to a permission or diff dialog. For now we log them;
+    // full wiring into AgentLoop's per-turn permission channel is a future
+    // enhancement once AgentLoop exposes a response-injection API.
+    tokio::spawn(async move {
+        while let Some((tool_id, response)) = perm_rx.recv().await {
+            tracing::debug!(tool_id = %tool_id, ?response, "permission response from TUI");
+        }
+    });
 
     // -- 16. Spawn the agent task --------------------------------------------
     //

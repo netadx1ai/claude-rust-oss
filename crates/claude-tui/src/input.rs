@@ -10,6 +10,30 @@ use ratatui::{
 };
 use crate::theme::ThemeColors;
 
+/// Vim visual mode type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualMode {
+    Char,
+    Line,
+}
+
+/// State of the vim visual selection (byte offsets into the flat text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VisualSelection {
+    mode: VisualMode,
+    /// Anchor byte offset in the flat text (where selection started).
+    anchor_row: usize,
+    anchor_col: usize,
+}
+
+/// Entry in the undo stack.
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    lines: Vec<String>,
+    cursor_row: usize,
+    cursor_col: usize,
+}
+
 /// Multi-line text input with history support.
 #[derive(Debug)]
 pub struct InputState {
@@ -29,6 +53,18 @@ pub struct InputState {
     vim_mode: bool,
     /// Vim mode: normal vs insert.
     vim_normal: bool,
+    /// Tracks the last key pressed for double-key sequences (dd, cc, yy, gg).
+    last_key: Option<char>,
+    /// Visual selection state (Some = visual mode active).
+    visual: Option<VisualSelection>,
+    /// Yank buffer for vim yank/paste.
+    yank_buffer: String,
+    /// Whether `yank_buffer` holds a full line (for line-wise paste).
+    yank_is_line: bool,
+    /// Undo stack (capped at 50).
+    undo_stack: Vec<UndoEntry>,
+    /// Redo stack.
+    redo_stack: Vec<UndoEntry>,
 }
 
 impl Default for InputState {
@@ -48,6 +84,12 @@ impl InputState {
             draft: String::new(),
             vim_mode: false,
             vim_normal: false,
+            last_key: None,
+            visual: None,
+            yank_buffer: String::new(),
+            yank_is_line: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -55,6 +97,7 @@ impl InputState {
     pub fn set_vim_mode(&mut self, enabled: bool) {
         self.vim_mode = enabled;
         self.vim_normal = false;
+        self.visual = None;
     }
 
     /// Returns the full input text (lines joined by newlines).
@@ -73,6 +116,8 @@ impl InputState {
         self.cursor_row = 0;
         self.cursor_col = 0;
         self.history_idx = None;
+        self.visual = None;
+        self.last_key = None;
         if self.vim_mode {
             self.vim_normal = false; // back to insert on clear
         }
@@ -99,6 +144,7 @@ impl InputState {
             KeyCode::Enter => {
                 if key.modifiers.contains(KeyModifiers::SHIFT) {
                     // Shift+Enter = newline.
+                    self.push_undo();
                     self.insert_newline();
                     None
                 } else {
@@ -111,14 +157,17 @@ impl InputState {
                 }
             }
             KeyCode::Char(c) => {
+                self.push_undo();
                 self.insert_char(c);
                 None
             }
             KeyCode::Backspace => {
+                self.push_undo();
                 self.backspace();
                 None
             }
             KeyCode::Delete => {
+                self.push_undo();
                 self.delete();
                 None
             }
@@ -165,61 +214,339 @@ impl InputState {
     // ── Vim normal mode ────────────────────────────────────────────────
 
     fn handle_vim_normal(&mut self, key: KeyEvent) -> Option<String> {
+        // Visual mode: delegate to visual handler.
+        if self.visual.is_some() {
+            return self.handle_vim_visual(key);
+        }
+
+        // Handle Ctrl+r for redo.
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if let KeyCode::Char('r') = key.code {
+                self.redo();
+                self.last_key = None;
+                return None;
+            }
+        }
+
         match key.code {
+            // ── Mode switching ──────────────────────────────────────────
             KeyCode::Char('i') => {
                 self.vim_normal = false;
+                self.last_key = None;
                 None
             }
             KeyCode::Char('a') => {
                 self.vim_normal = false;
                 self.move_right();
+                self.last_key = None;
                 None
             }
             KeyCode::Char('A') => {
                 self.vim_normal = false;
                 self.cursor_col = self.current_line().len();
+                self.last_key = None;
                 None
             }
             KeyCode::Char('I') => {
                 self.vim_normal = false;
-                self.cursor_col = 0;
+                self.cursor_col = self.move_to_first_non_whitespace();
+                self.last_key = None;
                 None
             }
+            KeyCode::Char('o') => {
+                self.push_undo();
+                self.vim_normal = false;
+                // Insert new line below current.
+                let row = self.cursor_row;
+                self.lines.insert(row + 1, String::new());
+                self.cursor_row = row + 1;
+                self.cursor_col = 0;
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('O') => {
+                self.push_undo();
+                self.vim_normal = false;
+                // Insert new line above current.
+                let row = self.cursor_row;
+                self.lines.insert(row, String::new());
+                self.cursor_col = 0;
+                // cursor_row stays the same (now pointing at the new blank line).
+                self.last_key = None;
+                None
+            }
+            KeyCode::Esc => {
+                self.visual = None;
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('v') => {
+                self.visual = Some(VisualSelection {
+                    mode: VisualMode::Char,
+                    anchor_row: self.cursor_row,
+                    anchor_col: self.cursor_col,
+                });
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('V') => {
+                self.visual = Some(VisualSelection {
+                    mode: VisualMode::Line,
+                    anchor_row: self.cursor_row,
+                    anchor_col: self.cursor_col,
+                });
+                self.last_key = None;
+                None
+            }
+
+            // ── Navigation ─────────────────────────────────────────────
             KeyCode::Char('h') | KeyCode::Left => {
                 self.move_left();
+                self.last_key = None;
                 None
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 self.move_right();
+                self.last_key = None;
                 None
             }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.move_down();
+                self.last_key = None;
                 None
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 self.move_up();
+                self.last_key = None;
                 None
             }
             KeyCode::Char('0') => {
                 self.cursor_col = 0;
+                self.last_key = None;
                 None
             }
             KeyCode::Char('$') => {
                 self.cursor_col = self.current_line().len();
+                self.last_key = None;
                 None
             }
-            KeyCode::Char('x') => {
-                self.delete();
+            KeyCode::Char('^') => {
+                self.cursor_col = self.move_to_first_non_whitespace();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('G') => {
+                let last = self.lines.len() - 1;
+                self.cursor_row = last;
+                self.cursor_col = self.cursor_col.min(self.lines[last].len());
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('w') => {
+                self.move_word_forward();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('b') => {
+                self.move_word_backward();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('e') => {
+                self.move_word_end();
+                self.last_key = None;
+                None
+            }
+
+            // ── Double-key sequences: g, d, c, y ───────────────────────
+            KeyCode::Char('g') => {
+                if self.last_key == Some('g') {
+                    // gg = go to first line.
+                    self.cursor_row = 0;
+                    self.cursor_col = self.cursor_col.min(self.lines[0].len());
+                    self.last_key = None;
+                } else {
+                    self.last_key = Some('g');
+                }
                 None
             }
             KeyCode::Char('d') => {
-                // dd = clear line (simplified)
-                self.lines[self.cursor_row].clear();
-                self.cursor_col = 0;
+                if self.last_key == Some('d') {
+                    // dd = delete current line.
+                    self.push_undo();
+                    self.delete_current_line();
+                    self.last_key = None;
+                } else {
+                    self.last_key = Some('d');
+                }
+                None
+            }
+            KeyCode::Char('c') => {
+                if self.last_key == Some('c') {
+                    // cc = change line (delete + insert).
+                    self.push_undo();
+                    self.yank_buffer = self.lines[self.cursor_row].clone();
+                    self.yank_is_line = true;
+                    self.lines[self.cursor_row].clear();
+                    self.cursor_col = 0;
+                    self.vim_normal = false;
+                    self.last_key = None;
+                } else {
+                    self.last_key = Some('c');
+                }
+                None
+            }
+            KeyCode::Char('y') => {
+                if self.last_key == Some('y') {
+                    // yy = yank current line.
+                    self.yank_buffer = self.lines[self.cursor_row].clone();
+                    self.yank_is_line = true;
+                    self.last_key = None;
+                } else {
+                    self.last_key = Some('y');
+                }
+                None
+            }
+
+            // ── Single editing commands ─────────────────────────────────
+            KeyCode::Char('x') => {
+                self.push_undo();
+                self.delete();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('X') => {
+                self.push_undo();
+                self.backspace();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('D') => {
+                self.push_undo();
+                // Delete to end of line.
+                let col = self.cursor_col.min(self.lines[self.cursor_row].len());
+                let deleted = self.lines[self.cursor_row][col..].to_string();
+                self.yank_buffer = deleted;
+                self.yank_is_line = false;
+                self.lines[self.cursor_row].truncate(col);
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('C') => {
+                self.push_undo();
+                // Change to end of line.
+                let col = self.cursor_col.min(self.lines[self.cursor_row].len());
+                self.yank_buffer = self.lines[self.cursor_row][col..].to_string();
+                self.yank_is_line = false;
+                self.lines[self.cursor_row].truncate(col);
+                self.vim_normal = false;
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('p') => {
+                self.push_undo();
+                self.paste_after();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('P') => {
+                self.push_undo();
+                self.paste_before();
+                self.last_key = None;
+                None
+            }
+            KeyCode::Char('u') => {
+                self.undo();
+                self.last_key = None;
+                None
+            }
+
+            _ => {
+                // Any unrecognised key clears the pending double-key state.
+                self.last_key = None;
+                None
+            }
+        }
+    }
+
+    // ── Vim visual mode ────────────────────────────────────────────────
+
+    fn handle_vim_visual(&mut self, key: KeyEvent) -> Option<String> {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('v') | KeyCode::Char('V') => {
+                self.visual = None;
+                None
+            }
+            // Movement extends the selection.
+            KeyCode::Char('h') | KeyCode::Left => { self.move_left(); None }
+            KeyCode::Char('l') | KeyCode::Right => { self.move_right(); None }
+            KeyCode::Char('j') | KeyCode::Down => { self.move_down(); None }
+            KeyCode::Char('k') | KeyCode::Up => { self.move_up(); None }
+            KeyCode::Char('w') => { self.move_word_forward(); None }
+            KeyCode::Char('b') => { self.move_word_backward(); None }
+            KeyCode::Char('0') => { self.cursor_col = 0; None }
+            KeyCode::Char('$') => { self.cursor_col = self.current_line().len(); None }
+            // Yank selection.
+            KeyCode::Char('y') => {
+                self.yank_visual_selection();
+                self.visual = None;
+                None
+            }
+            // Delete selection.
+            KeyCode::Char('d') | KeyCode::Char('x') => {
+                self.push_undo();
+                self.delete_visual_selection();
+                self.visual = None;
                 None
             }
             _ => None,
+        }
+    }
+
+    // ── Undo / Redo ────────────────────────────────────────────────────
+
+    fn push_undo(&mut self) {
+        let entry = UndoEntry {
+            lines: self.lines.clone(),
+            cursor_row: self.cursor_row,
+            cursor_col: self.cursor_col,
+        };
+        self.undo_stack.push(entry);
+        if self.undo_stack.len() > 50 {
+            self.undo_stack.remove(0);
+        }
+        // Any new edit clears redo.
+        self.redo_stack.clear();
+    }
+
+    fn undo(&mut self) {
+        if let Some(entry) = self.undo_stack.pop() {
+            let current = UndoEntry {
+                lines: self.lines.clone(),
+                cursor_row: self.cursor_row,
+                cursor_col: self.cursor_col,
+            };
+            self.redo_stack.push(current);
+            self.lines = entry.lines;
+            self.cursor_row = entry.cursor_row.min(self.lines.len() - 1);
+            self.cursor_col = entry.cursor_col.min(self.lines[self.cursor_row].len());
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(entry) = self.redo_stack.pop() {
+            let current = UndoEntry {
+                lines: self.lines.clone(),
+                cursor_row: self.cursor_row,
+                cursor_col: self.cursor_col,
+            };
+            self.undo_stack.push(current);
+            if self.undo_stack.len() > 50 {
+                self.undo_stack.remove(0);
+            }
+            self.lines = entry.lines;
+            self.cursor_row = entry.cursor_row.min(self.lines.len() - 1);
+            self.cursor_col = entry.cursor_col.min(self.lines[self.cursor_row].len());
         }
     }
 
@@ -280,6 +607,21 @@ impl InputState {
         }
     }
 
+    fn delete_current_line(&mut self) {
+        self.yank_buffer = self.lines[self.cursor_row].clone();
+        self.yank_is_line = true;
+        if self.lines.len() == 1 {
+            self.lines[0].clear();
+            self.cursor_col = 0;
+        } else {
+            self.lines.remove(self.cursor_row);
+            if self.cursor_row >= self.lines.len() {
+                self.cursor_row = self.lines.len() - 1;
+            }
+            self.cursor_col = self.cursor_col.min(self.lines[self.cursor_row].len());
+        }
+    }
+
     fn move_left(&mut self) {
         if self.cursor_col > 0 {
             let line = &self.lines[self.cursor_row];
@@ -317,6 +659,250 @@ impl InputState {
             self.cursor_col = self.cursor_col.min(self.lines[self.cursor_row].len());
         }
     }
+
+    /// Move cursor to first non-whitespace char on current line; returns new col.
+    fn move_to_first_non_whitespace(&self) -> usize {
+        self.lines[self.cursor_row]
+            .char_indices()
+            .find(|(_, c)| !c.is_whitespace())
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+
+    /// Move forward one word (vim `w`).
+    fn move_word_forward(&mut self) {
+        let line = &self.lines[self.cursor_row];
+        let col = self.cursor_col.min(line.len());
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        let pos = chars.partition_point(|(i, _)| *i <= col);
+        // Skip current word chars.
+        let mut idx = pos.saturating_sub(if col < line.len() { 0 } else { 0 });
+        // Find end of current word.
+        while idx < chars.len() && !chars[idx].1.is_whitespace() {
+            idx += 1;
+        }
+        // Skip whitespace.
+        while idx < chars.len() && chars[idx].1.is_whitespace() {
+            idx += 1;
+        }
+        if idx < chars.len() {
+            self.cursor_col = chars[idx].0;
+        } else if self.cursor_row + 1 < self.lines.len() {
+            // Wrap to next line.
+            self.cursor_row += 1;
+            self.cursor_col = 0;
+        } else {
+            self.cursor_col = line.len();
+        }
+    }
+
+    /// Move backward one word (vim `b`).
+    fn move_word_backward(&mut self) {
+        if self.cursor_col == 0 {
+            if self.cursor_row > 0 {
+                self.cursor_row -= 1;
+                self.cursor_col = self.lines[self.cursor_row].len();
+            }
+            return;
+        }
+        let line = &self.lines[self.cursor_row];
+        let col = self.cursor_col.min(line.len());
+        let chars: Vec<(usize, char)> = line[..col].char_indices().collect();
+        if chars.is_empty() {
+            return;
+        }
+        let mut idx = chars.len() - 1;
+        // Skip whitespace backwards.
+        while idx > 0 && chars[idx].1.is_whitespace() {
+            idx -= 1;
+        }
+        // Skip word chars backwards.
+        while idx > 0 && !chars[idx - 1].1.is_whitespace() {
+            idx -= 1;
+        }
+        self.cursor_col = chars[idx].0;
+    }
+
+    /// Move to end of current word (vim `e`).
+    fn move_word_end(&mut self) {
+        let line = &self.lines[self.cursor_row];
+        let col = self.cursor_col.min(line.len());
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        // Find current position index.
+        let pos = chars.partition_point(|(i, _)| *i < col);
+        let mut idx = pos;
+        // If already at end of a word, advance one first.
+        if idx + 1 < chars.len() {
+            idx += 1;
+        }
+        // Skip whitespace.
+        while idx < chars.len() && chars[idx].1.is_whitespace() {
+            idx += 1;
+        }
+        // Go to end of word.
+        while idx + 1 < chars.len() && !chars[idx + 1].1.is_whitespace() {
+            idx += 1;
+        }
+        if idx < chars.len() {
+            self.cursor_col = chars[idx].0;
+        }
+    }
+
+    // ── Paste operations ───────────────────────────────────────────────
+
+    fn paste_after(&mut self) {
+        if self.yank_is_line {
+            // Insert yanked line below current.
+            let row = self.cursor_row;
+            self.lines.insert(row + 1, self.yank_buffer.clone());
+            self.cursor_row = row + 1;
+            self.cursor_col = 0;
+        } else {
+            self.move_right();
+            let yank = self.yank_buffer.clone();
+            for c in yank.chars() {
+                self.insert_char(c);
+            }
+        }
+    }
+
+    fn paste_before(&mut self) {
+        if self.yank_is_line {
+            // Insert yanked line above current.
+            let row = self.cursor_row;
+            self.lines.insert(row, self.yank_buffer.clone());
+            self.cursor_col = 0;
+            // cursor_row stays, now pointing at the inserted line.
+        } else {
+            let yank = self.yank_buffer.clone();
+            for c in yank.chars() {
+                self.insert_char(c);
+            }
+        }
+    }
+
+    // ── Visual selection helpers ───────────────────────────────────────
+
+    /// Returns (start_row, start_col, end_row, end_col) for the current visual selection.
+    fn visual_range(&self) -> Option<(usize, usize, usize, usize)> {
+        let vis = self.visual.as_ref()?;
+        let (ar, ac) = (vis.anchor_row, vis.anchor_col);
+        let (cr, cc) = (self.cursor_row, self.cursor_col);
+        // Normalise so start <= end.
+        if (ar, ac) <= (cr, cc) {
+            Some((ar, ac, cr, cc))
+        } else {
+            Some((cr, cc, ar, ac))
+        }
+    }
+
+    fn yank_visual_selection(&mut self) {
+        let vis = match self.visual.as_ref() {
+            Some(v) => v.clone(),
+            None => return,
+        };
+        match vis.mode {
+            VisualMode::Line => {
+                let (sr, _, er, _) = match self.visual_range() {
+                    Some(r) => r,
+                    None => return,
+                };
+                let yanked = self.lines[sr..=er].join("\n");
+                self.yank_buffer = yanked;
+                self.yank_is_line = true;
+            }
+            VisualMode::Char => {
+                let (sr, sc, er, ec) = match self.visual_range() {
+                    Some(r) => r,
+                    None => return,
+                };
+                if sr == er {
+                    let line = &self.lines[sr];
+                    let sc = sc.min(line.len());
+                    let ec = (ec + 1).min(line.len()); // inclusive end
+                    self.yank_buffer = line[sc..ec].to_string();
+                } else {
+                    let mut yanked = String::new();
+                    for row in sr..=er {
+                        let line = &self.lines[row];
+                        if row == sr {
+                            yanked.push_str(&line[sc.min(line.len())..]);
+                        } else if row == er {
+                            let ec = (ec + 1).min(line.len());
+                            yanked.push_str(&line[..ec]);
+                        } else {
+                            yanked.push_str(line);
+                        }
+                        if row < er {
+                            yanked.push('\n');
+                        }
+                    }
+                    self.yank_buffer = yanked;
+                }
+                self.yank_is_line = false;
+            }
+        }
+    }
+
+    fn delete_visual_selection(&mut self) {
+        self.yank_visual_selection();
+        let vis = match self.visual.as_ref() {
+            Some(v) => v.clone(),
+            None => return,
+        };
+        match vis.mode {
+            VisualMode::Line => {
+                let (sr, _, er, _) = match self.visual_range() {
+                    Some(r) => r,
+                    None => return,
+                };
+                for _ in sr..=er {
+                    if self.lines.len() == 1 {
+                        self.lines[0].clear();
+                    } else {
+                        self.lines.remove(sr);
+                    }
+                }
+                self.cursor_row = sr.min(self.lines.len() - 1);
+                self.cursor_col = 0;
+            }
+            VisualMode::Char => {
+                let (sr, sc, er, ec) = match self.visual_range() {
+                    Some(r) => r,
+                    None => return,
+                };
+                if sr == er {
+                    let line = &mut self.lines[sr];
+                    let sc = sc.min(line.len());
+                    let ec = (ec + 1).min(line.len());
+                    line.drain(sc..ec);
+                    self.cursor_col = sc.min(self.lines[sr].len());
+                } else {
+                    // Join start and end fragments, remove middle lines.
+                    let start_part = {
+                        let line = &self.lines[sr];
+                        line[..sc.min(line.len())].to_string()
+                    };
+                    let end_part = {
+                        let line = &self.lines[er];
+                        let ec = (ec + 1).min(line.len());
+                        line[ec..].to_string()
+                    };
+                    self.lines[sr] = format!("{}{}", start_part, end_part);
+                    // Remove lines from er down to sr+1.
+                    for _ in (sr + 1)..=er {
+                        if sr + 1 < self.lines.len() {
+                            self.lines.remove(sr + 1);
+                        }
+                    }
+                    self.cursor_row = sr;
+                    self.cursor_col = sc.min(self.lines[sr].len());
+                }
+            }
+        }
+    }
+
+    // ── History navigation ─────────────────────────────────────────────
 
     fn history_prev(&mut self) {
         if self.history.is_empty() {
@@ -512,6 +1098,73 @@ mod tests {
         assert_eq!(input.text(), "");
         assert_eq!(input.line_count(), 1);
     }
+
+    #[test]
+    fn vim_dd_deletes_line() {
+        let mut input = InputState::new();
+        input.set_vim_mode(true);
+        input.insert_char('a');
+        input.insert_char('b');
+        input.insert_newline();
+        input.insert_char('c');
+        // cursor_row = 1 now, press Esc -> normal mode
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        input.handle_key(esc);
+        // first 'd'
+        input.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        // second 'd'
+        input.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert_eq!(input.text(), "ab");
+    }
+
+    #[test]
+    fn vim_yy_and_p_pastes_line() {
+        let mut input = InputState::new();
+        input.set_vim_mode(true);
+        input.insert_char('h');
+        input.insert_char('i');
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        input.handle_key(esc);
+        // yy
+        input.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        input.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        // p
+        input.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert_eq!(input.text(), "hi\nhi");
+    }
+
+    #[test]
+    fn vim_undo_restores_text() {
+        let mut input = InputState::new();
+        input.set_vim_mode(true);
+        input.insert_char('a');
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        input.handle_key(esc);
+        // x deletes 'a' (push_undo first)
+        input.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(input.text(), "");
+        // u undoes
+        input.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert_eq!(input.text(), "a");
+    }
+
+    #[test]
+    fn vim_word_navigation() {
+        let mut input = InputState::new();
+        input.set_vim_mode(true);
+        // type "hello world"
+        for c in "hello world".chars() {
+            input.insert_char(c);
+        }
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        input.handle_key(esc);
+        // Go to start with '0'
+        input.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE));
+        assert_eq!(input.cursor_col, 0);
+        // 'w' should jump past "hello " to "world"
+        input.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE));
+        assert_eq!(input.cursor_col, 6);
+    }
 }
 
 /// Ratatui widget that renders the input area.
@@ -529,7 +1182,9 @@ impl Widget for InputWidget<'_> {
             self.colors.dim
         };
 
-        let mode_hint = if self.state.vim_mode && self.state.vim_normal {
+        let mode_hint = if self.state.vim_mode && self.state.visual.is_some() {
+            " [VISUAL] "
+        } else if self.state.vim_mode && self.state.vim_normal {
             " [NORMAL] "
         } else if self.state.vim_mode {
             " [INSERT] "

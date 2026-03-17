@@ -66,6 +66,8 @@ pub enum Action {
     ToggleStatus,
     Paste,
     PushToTalk,
+    /// Toggle copy mode (disable mouse capture for terminal text selection).
+    ToggleCopyMode,
 }
 
 // ── Key combo ──────────────────────────────────────────────────────────
@@ -329,6 +331,14 @@ impl KeybindingManager {
                     key: KeyCombo::ctrl(KeyCode::Char('v')),
                     action: Action::Paste,
                     description: "Paste from clipboard",
+                },
+                Keybinding {
+                    key: KeyCombo::new(
+                        KeyCode::Char('c'),
+                        KeyModifiers::CONTROL.union(KeyModifiers::ALT),
+                    ),
+                    action: Action::ToggleCopyMode,
+                    description: "Toggle copy mode (disable mouse capture for text selection)",
                 },
             ],
         );
@@ -995,6 +1005,7 @@ fn parse_action(s: &str) -> Option<Action> {
         "togglestatus" | "toggle_status" => Some(Action::ToggleStatus),
         "paste" => Some(Action::Paste),
         "pushtotalk" | "push_to_talk" => Some(Action::PushToTalk),
+        "togglecopymode" | "toggle_copy_mode" => Some(Action::ToggleCopyMode),
         _ => None,
     }
 }

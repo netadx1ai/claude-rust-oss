@@ -18,12 +18,24 @@ use crate::theme::ThemeColors;
 pub struct StatusState {
     /// Currently active model name.
     pub model: String,
-    /// Total input tokens consumed.
+    /// Total input tokens consumed (cumulative).
     pub input_tokens: u64,
-    /// Total output tokens consumed.
+    /// Total output tokens consumed (cumulative).
     pub output_tokens: u64,
     /// Cumulative cost in USD.
     pub cost_usd: f64,
+    /// Input tokens for the last turn only.
+    pub last_input_tokens: u64,
+    /// Output tokens for the last turn only.
+    pub last_output_tokens: u64,
+    /// Cumulative session cost in USD (alias kept separate for clarity).
+    pub total_cost_usd: f64,
+    /// Time to first token for the last turn, in milliseconds.
+    pub ttft_ms: Option<u64>,
+    /// Short session identifier (e.g. first 8 chars of UUID).
+    pub session_id: String,
+    /// Transient hint message (e.g. "copy mode ON"). Suppresses other fields while set.
+    pub hint: Option<String>,
     /// Current application mode.
     pub mode: AppMode,
     /// Spinner frame index (cycles 0..N).
@@ -42,6 +54,12 @@ impl Default for StatusState {
             input_tokens: 0,
             output_tokens: 0,
             cost_usd: 0.0,
+            last_input_tokens: 0,
+            last_output_tokens: 0,
+            total_cost_usd: 0.0,
+            ttft_ms: None,
+            session_id: String::new(),
+            hint: None,
             mode: AppMode::Input,
             spinner_frame: 0,
             flash_message: None,
@@ -104,6 +122,21 @@ impl Widget for StatusWidget<'_> {
                 .set_style(Style::default().bg(self.colors.status_bg).fg(self.colors.status_fg));
         }
 
+        // If there is a transient hint, show it prominently and suppress other fields.
+        if let Some(ref hint) = self.state.hint {
+            let hint_line = Line::from(vec![
+                Span::styled(
+                    format!(" {hint} "),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .bg(self.colors.status_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+            buf.set_line(area.x, area.y, &hint_line, area.width);
+            return;
+        }
+
         // If there is an active flash message, show it instead of normal status.
         if let Some((ref msg, ref created)) = self.state.flash_message {
             if created.elapsed().as_secs() < FLASH_DURATION_SECS {
@@ -139,9 +172,20 @@ impl Widget for StatusWidget<'_> {
                 .bg(self.colors.status_bg),
         ));
 
-        // Tokens (input/output arrows).
+        // Tokens: cumulative (↑in ↓out) plus per-turn if different.
+        let token_str = if self.state.last_input_tokens > 0 || self.state.last_output_tokens > 0 {
+            format!(
+                "\u{2191}{} \u{2193}{} (+\u{2191}{} +\u{2193}{})",
+                self.state.input_tokens,
+                self.state.output_tokens,
+                self.state.last_input_tokens,
+                self.state.last_output_tokens,
+            )
+        } else {
+            format!("\u{2191}{} \u{2193}{}", self.state.input_tokens, self.state.output_tokens)
+        };
         spans.push(Span::styled(
-            format!("\u{2191}{} \u{2193}{}", self.state.input_tokens, self.state.output_tokens),
+            token_str,
             Style::default()
                 .fg(self.colors.status_fg)
                 .bg(self.colors.status_bg),
@@ -154,13 +198,43 @@ impl Widget for StatusWidget<'_> {
                 .bg(self.colors.status_bg),
         ));
 
-        // Cost.
+        // Cost (cumulative session cost, dim color).
+        let cost = if self.state.total_cost_usd > 0.0 {
+            self.state.total_cost_usd
+        } else {
+            self.state.cost_usd
+        };
         spans.push(Span::styled(
-            format!("${:.4}", self.state.cost_usd),
+            format!("${:.4}", cost),
             Style::default()
-                .fg(self.colors.status_fg)
+                .fg(self.colors.dim)
                 .bg(self.colors.status_bg),
         ));
+
+        // TTFT — time to first token from last turn.
+        if let Some(ttft) = self.state.ttft_ms {
+            spans.push(Span::styled(
+                format!(" ttft:{}ms", ttft),
+                Style::default()
+                    .fg(self.colors.dim)
+                    .bg(self.colors.status_bg),
+            ));
+        }
+
+        // Session ID (short hash) — shown when non-empty.
+        if !self.state.session_id.is_empty() {
+            let short = if self.state.session_id.len() > 8 {
+                &self.state.session_id[..8]
+            } else {
+                &self.state.session_id
+            };
+            spans.push(Span::styled(
+                format!(" #{short}"),
+                Style::default()
+                    .fg(self.colors.dim)
+                    .bg(self.colors.status_bg),
+            ));
+        }
 
         // 529 overload indicator.
         let count_529 = claude_api::retry::get_529_count();

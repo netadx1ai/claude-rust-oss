@@ -1,6 +1,7 @@
 //! Main TUI application — event loop, terminal setup, and state management.
 
-use std::io::{self, Write as _};
+use std::io::{self, Stdout, Write as _};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 use fuzzy_matcher::FuzzyMatcher;
@@ -491,6 +492,8 @@ pub struct DiffDialogState {
     pub scroll: u16,
     /// User decision: `None` = pending, `Some(true)` = accepted, `Some(false)` = rejected.
     pub accepted: Option<bool>,
+    /// Tool ID used to send the decision back to the agent via perm_tx.
+    pub tool_id: String,
 }
 
 impl DiffDialogState {
@@ -501,7 +504,14 @@ impl DiffDialogState {
             new_content,
             scroll: 0,
             accepted: None,
+            tool_id: String::new(),
         }
+    }
+
+    /// Create with an explicit tool ID for wiring back the response.
+    pub fn with_tool_id(mut self, tool_id: String) -> Self {
+        self.tool_id = tool_id;
+        self
     }
 
     /// Build a `FileDiff` for rendering.
@@ -635,6 +645,10 @@ pub struct App {
     /// Each entry is `(command, description)`, e.g. `("/commit", "stage and commit")`.
     /// Populated by `set_skill_items()` after construction.
     skill_items: Vec<(String, String)>,
+    /// Whether mouse capture is temporarily disabled for text selection.
+    copy_mode: bool,
+    /// Abort flag shared with the agent task; set to `true` to interrupt streaming.
+    abort_flag: Arc<AtomicBool>,
 }
 
 impl App {
@@ -651,6 +665,18 @@ impl App {
         user_tx: UserInputTx,
         permission_tx: PermissionTx,
         notifications_enabled: bool,
+    ) -> Self {
+        Self::new_with_abort(theme, vim_mode, user_tx, permission_tx, notifications_enabled, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Create a new application instance with an explicit abort flag.
+    pub fn new_with_abort(
+        theme: Theme,
+        vim_mode: bool,
+        user_tx: UserInputTx,
+        permission_tx: PermissionTx,
+        notifications_enabled: bool,
+        abort_flag: Arc<AtomicBool>,
     ) -> Self {
         let colors = theme.colors();
         let mut input = InputState::new();
@@ -688,6 +714,8 @@ impl App {
             session_info: String::new(),
             last_ctrl_c: None,
             skill_items: Vec::new(),
+            copy_mode: false,
+            abort_flag,
         }
     }
 
@@ -736,6 +764,19 @@ impl App {
         )?;
         terminal.show_cursor()?;
         Ok(())
+    }
+
+    /// Toggle copy mode — temporarily disables mouse capture so the user can
+    /// select text with the terminal emulator's native selection mechanism.
+    fn toggle_copy_mode(&mut self, _terminal: &mut Terminal<CrosstermBackend<Stdout>>) {
+        self.copy_mode = !self.copy_mode;
+        if self.copy_mode {
+            let _ = execute!(std::io::stdout(), DisableMouseCapture);
+            self.status.set_flash("copy mode ON — select text with mouse; press Ctrl+Alt+C to exit");
+        } else {
+            let _ = execute!(std::io::stdout(), EnableMouseCapture);
+            self.status.set_flash("copy mode OFF");
+        }
     }
 
     /// Open an external editor with the current input text.
@@ -813,8 +854,17 @@ impl App {
     ) {
         match event {
             UiEvent::Key(key) => self.handle_key(key, terminal),
-            UiEvent::Mouse(_mouse) => {
-                // Future: scroll with mouse wheel, click to focus.
+            UiEvent::Mouse(mouse) => {
+                use crossterm::event::MouseEventKind;
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        self.output.scroll_up(3);
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.output.scroll_down(3);
+                    }
+                    _ => {}
+                }
             }
             UiEvent::Resize(_w, _h) => {
                 // Terminal will re-layout on next draw.
@@ -1006,7 +1056,12 @@ impl App {
 
                 // ── Streaming actions ──────────────────────────────
                 Action::AbortStreaming if self.mode == AppMode::Streaming => {
-                    // TODO: send abort signal to agent layer
+                    // Signal the agent loop to stop streaming.
+                    self.abort_flag.store(true, Ordering::Relaxed);
+                    self.output.finish_streaming();
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    self.status.set_flash("Streaming aborted");
                     return;
                 }
 
@@ -1095,9 +1150,7 @@ impl App {
                     if let Some(ref mut diff) = self.diff_dialog {
                         diff.accepted = Some(true);
                     }
-                    self.diff_dialog = None;
-                    self.mode = AppMode::Streaming;
-                    self.status.mode = AppMode::Streaming;
+                    self.dismiss_diff_dialog(true);
                     return;
                 }
                 Action::Submit if self.mode == AppMode::DiffDialog => {
@@ -1105,9 +1158,7 @@ impl App {
                     if let Some(ref mut diff) = self.diff_dialog {
                         diff.accepted = Some(true);
                     }
-                    self.diff_dialog = None;
-                    self.mode = AppMode::Streaming;
-                    self.status.mode = AppMode::Streaming;
+                    self.dismiss_diff_dialog(true);
                     return;
                 }
                 Action::DenyPermission if self.mode == AppMode::DiffDialog => {
@@ -1115,9 +1166,7 @@ impl App {
                     if let Some(ref mut diff) = self.diff_dialog {
                         diff.accepted = Some(false);
                     }
-                    self.diff_dialog = None;
-                    self.mode = AppMode::Streaming;
-                    self.status.mode = AppMode::Streaming;
+                    self.dismiss_diff_dialog(false);
                     return;
                 }
                 Action::CloseOverlay if self.mode == AppMode::DiffDialog => {
@@ -1125,11 +1174,15 @@ impl App {
                     if let Some(ref mut diff) = self.diff_dialog {
                         diff.accepted = Some(false);
                     }
-                    self.diff_dialog = None;
-                    self.mode = AppMode::Streaming;
-                    self.status.mode = AppMode::Streaming;
+                    self.dismiss_diff_dialog(false);
                     return;
                 }
+                // ── Copy mode toggle ───────────────────────────────
+                Action::ToggleCopyMode => {
+                    self.toggle_copy_mode(terminal);
+                    return;
+                }
+
                 // ── Clipboard actions ──────────────────────────────
                 Action::CopyLastResponse => {
                     // Find the last assistant message and copy it.
@@ -1643,6 +1696,22 @@ impl App {
         }
     }
 
+    /// Send the diff decision back to the agent via perm_tx and close the diff dialog.
+    fn dismiss_diff_dialog(&mut self, accepted: bool) {
+        if let Some(ref diff) = self.diff_dialog {
+            let tool_id = diff.tool_id.clone();
+            let response = if accepted {
+                PermissionResponse::AllowOnce
+            } else {
+                PermissionResponse::Deny
+            };
+            let _ = self.permission_tx.send((tool_id, response));
+        }
+        self.diff_dialog = None;
+        self.mode = AppMode::Streaming;
+        self.status.mode = AppMode::Streaming;
+    }
+
     /// Send a permission response and transition out of the permission prompt.
     fn resolve_permission(&mut self, response: PermissionResponse) {
         if let Some(ref perm) = self.permission {
@@ -1697,11 +1766,14 @@ impl App {
                 new_content,
             } => {
                 // Show a diff dialog before applying the edit.
-                self.diff_dialog = Some(DiffDialogState::new(
-                    file_path,
-                    old_content,
-                    new_content,
-                ));
+                // Use the file_path as the tool_id for the response; the agent
+                // layer matches on this when the FileEditProposal carries no
+                // separate tool_id field.
+                let tool_id = file_path.clone();
+                self.diff_dialog = Some(
+                    DiffDialogState::new(file_path, old_content, new_content)
+                        .with_tool_id(tool_id),
+                );
                 self.mode = AppMode::DiffDialog;
                 self.status.mode = AppMode::DiffDialog;
             }
@@ -1737,6 +1809,10 @@ impl App {
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
             }
+            AgentEvent::Image { media_type, data } => {
+                self.output.push(Message::Image { media_type, data });
+            }
+            AgentEvent::DiffResponse(_) => { /* sent from TUI → agent; no-op on receive */ }
         }
     }
 

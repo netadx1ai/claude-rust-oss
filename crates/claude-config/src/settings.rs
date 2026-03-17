@@ -319,6 +319,25 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_display_mode: Option<String>,
 
+    // ── Input & Selection ────────────────────────────────
+    /// Automatically copy selected text to clipboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_on_select: Option<bool>,
+
+    /// Highlight text pasted from clipboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_pasted_text: Option<bool>,
+
+    // ── Keybindings ──────────────────────────────────────
+    /// Enable vim keybindings in the input area.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vim_mode: Option<bool>,
+
+    // ── Edit behavior ────────────────────────────────────
+    /// Automatically accept all file edit proposals without prompting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_accept_edits: Option<bool>,
+
     // ── Agent ────────────────────────────────────────────
     /// Custom agent configuration (freeform JSON).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -476,6 +495,10 @@ impl Settings {
             || self.feature_dpop_enabled.is_some()
             || self.feature_token_saver.is_some()
             || self.feature_linux_sandbox.is_some()
+            || self.copy_on_select.is_some()
+            || self.highlight_pasted_text.is_some()
+            || self.vim_mode.is_some()
+            || self.auto_accept_edits.is_some()
             || !self.extra.is_empty()
     }
 
@@ -579,6 +602,10 @@ impl Settings {
         merge_field!(feature_dpop_enabled);
         merge_field!(feature_token_saver);
         merge_field!(feature_linux_sandbox);
+        merge_field!(copy_on_select);
+        merge_field!(highlight_pasted_text);
+        merge_field!(vim_mode);
+        merge_field!(auto_accept_edits);
 
         // Array fields — concatenate, deduplicating entries.
         merge_array!(allowed_tools);
@@ -795,6 +822,10 @@ impl SettingsManager {
         s.feature_dpop_enabled = env_bool("CC_FEATURE_DPOP");
         s.feature_token_saver = env_bool("CC_FEATURE_TOKEN_SAVER");
         s.feature_linux_sandbox = env_bool("CC_FEATURE_LINUX_SANDBOX");
+
+        // Input / keybinding env vars.
+        s.vim_mode = env_bool("CLAUDE_VIM_MODE");
+        s.auto_accept_edits = env_bool("CLAUDE_AUTO_ACCEPT");
 
         s
     }
