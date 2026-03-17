@@ -28,6 +28,7 @@ use claude_core::compaction::CompactionConfig;
 use claude_core::conversation::Conversation;
 use claude_core::events::{self, AgentEvent};
 use claude_permissions::PermissionChecker;
+use claude_prompt::builder::enrich_tool_description;
 use claude_skills::hooks::HookRunner;
 use claude_tools::ToolPromptContext;
 use claude_tui::app::App;
@@ -120,14 +121,19 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
         has_mcp_tools: false,
     };
 
+    let cwd_str = cwd.display().to_string();
     let tool_definitions: Vec<ToolDefinition> = tool_registry
         .iter()
         .filter(|t| t.is_enabled() && !t.should_defer())
-        .map(|t| ToolDefinition {
-            name: t.name().to_string(),
-            description: Some(t.prompt(&prompt_ctx)),
-            input_schema: t.input_schema(),
-            cache_control: None,
+        .map(|t| {
+            let base_description = t.prompt(&prompt_ctx);
+            let enriched_description = enrich_tool_description(t.name(), &base_description, &cwd_str);
+            ToolDefinition {
+                name: t.name().to_string(),
+                description: Some(enriched_description),
+                input_schema: t.input_schema(),
+                cache_control: None,
+            }
         })
         .collect();
 

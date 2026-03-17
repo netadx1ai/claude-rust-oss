@@ -177,20 +177,15 @@ async fn execute_with_ripgrep(
     Some(ToolResult::Text(result.trim_end().to_string()))
 }
 
-/// Fallback file discovery using the `glob` crate (does NOT respect .gitignore).
+/// Fallback file discovery using the `ignore` crate (respects .gitignore).
 fn execute_with_glob_crate(
     pattern: &str,
     search_dir: &PathBuf,
     denied_patterns: &[String],
 ) -> Result<ToolResult> {
-    let full_pattern = if pattern.starts_with('/') || pattern.starts_with('.') {
-        pattern.to_string()
-    } else {
-        format!("{}/{}", search_dir.display(), pattern)
-    };
-
-    let entries = match glob::glob(&full_pattern) {
-        Ok(paths) => paths,
+    // Build a glob pattern matcher for the user-supplied pattern.
+    let glob_pattern = match glob::Pattern::new(pattern) {
+        Ok(p) => p,
         Err(e) => {
             return Ok(ToolResult::Error(format!("Invalid glob pattern: {e}")));
         }
@@ -202,26 +197,57 @@ fn execute_with_glob_crate(
         .filter_map(|p| glob::Pattern::new(p).ok())
         .collect();
 
+    // Walk the directory tree respecting .gitignore via the ignore crate.
+    let walker = ignore::WalkBuilder::new(search_dir)
+        .standard_filters(true)
+        .hidden(false) // include hidden files (like ripgrep --hidden)
+        .build();
+
     let mut files: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(path) => {
-                if path.is_file() {
-                    // Skip files matching denied patterns.
-                    let path_str = path.display().to_string();
-                    if deny_matchers.iter().any(|m| m.matches(&path_str)) {
-                        continue;
-                    }
-                    let mtime = path
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .unwrap_or(std::time::UNIX_EPOCH);
-                    files.push((path, mtime));
-                }
-            }
+    for entry in walker {
+        let entry = match entry {
+            Ok(e) => e,
             Err(_) => continue,
+        };
+
+        let path = entry.path().to_path_buf();
+        if !path.is_file() {
+            continue;
         }
+
+        // Match against the glob pattern using just the filename or relative path.
+        let rel = path
+            .strip_prefix(search_dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+
+        // Match against both the relative path and the basename.
+        let basename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let matches = glob_pattern.matches(&rel)
+            || glob_pattern.matches(&basename)
+            || glob_pattern.matches(&path.display().to_string());
+
+        if !matches {
+            continue;
+        }
+
+        // Skip files matching denied patterns.
+        let path_str = path.display().to_string();
+        if deny_matchers.iter().any(|m| m.matches(&path_str)) {
+            continue;
+        }
+
+        let mtime = path
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        files.push((path, mtime));
     }
 
     files.sort_by(|a, b| b.1.cmp(&a.1));

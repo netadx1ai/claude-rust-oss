@@ -21,3 +21,6 @@ tempfile = { workspace = true }
 syntect = { workspace = true }
 unicode-width = "0.2"
 arboard = { workspace = true }
+fuzzy-matcher = "0.3"
+base64 = { workspace = true }
+claude-skills = { workspace = true }

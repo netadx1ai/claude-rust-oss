@@ -99,6 +99,18 @@ pub enum RiskCategory {
     Other(String),
 }
 
+/// A record of a recent tool invocation used to provide conversation context
+/// to the classifier.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolUseRecord {
+    /// Name of the tool that was invoked.
+    pub tool_name: String,
+    /// Primary argument / input that was passed.
+    pub input: String,
+    /// Whether the invocation was approved.
+    pub was_approved: bool,
+}
+
 /// Context provided to the classifier for making a decision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassifierContext {
@@ -114,6 +126,146 @@ pub struct ClassifierContext {
     pub is_git_repo: bool,
     /// Files recently modified in this session.
     pub recently_modified_files: Vec<String>,
+    /// Recent tool use history in the current session (most-recent last).
+    #[serde(default)]
+    pub recent_tool_uses: Vec<ToolUseRecord>,
+    /// Total number of file edits performed in the current session.
+    #[serde(default)]
+    pub session_edit_count: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Context-aware permission helpers
+// ---------------------------------------------------------------------------
+
+/// Coarse permission level returned by the lightweight pre-classifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PermissionLevel {
+    /// Operation is clearly safe; allow without prompting.
+    Allow,
+    /// Operation is borderline; surface a brief confirmation prompt.
+    Prompt,
+    /// Operation requires explicit human approval before proceeding.
+    RequireApproval,
+}
+
+impl PermissionLevel {
+    /// Escalate this level by one step (Allow → Prompt → RequireApproval).
+    pub fn escalate(self) -> Self {
+        match self {
+            Self::Allow => Self::Prompt,
+            Self::Prompt | Self::RequireApproval => Self::RequireApproval,
+        }
+    }
+}
+
+/// Compute a context-aware permission level for a tool invocation.
+///
+/// This is a fast, synchronous pre-check that runs before the two-stage
+/// LLM classifier.  It escalates the base permission level when:
+/// - The target path is sensitive (e.g. `~/.ssh`, `~/.aws`).
+/// - The Bash command contains a known destructive pattern.
+/// - Many file edits have already occurred in this session (cumulative risk).
+/// - The immediately preceding tool use was a destructive Bash command.
+pub fn compute_permission_level(
+    tool_name: &str,
+    params: &serde_json::Value,
+    context: &ClassifierContext,
+) -> PermissionLevel {
+    let base = classify_tool_base(tool_name, params);
+
+    // Escalate for sensitive paths.
+    if let Some(path) = params.get("path").and_then(|p| p.as_str()) {
+        if is_sensitive_path(path) {
+            return base.escalate();
+        }
+    }
+    // Also check "file_path" key used by Write / Edit tools.
+    if let Some(path) = params.get("file_path").and_then(|p| p.as_str()) {
+        if is_sensitive_path(path) {
+            return base.escalate();
+        }
+    }
+
+    // Escalate for destructive Bash commands.
+    if tool_name.eq_ignore_ascii_case("Bash") {
+        if let Some(cmd) = params.get("command").and_then(|c| c.as_str()) {
+            if contains_destructive_pattern(cmd) {
+                return PermissionLevel::RequireApproval;
+            }
+        }
+    }
+
+    // Escalate when the session has accumulated many edits (>= 20).
+    if context.session_edit_count >= 20 && base < PermissionLevel::RequireApproval {
+        return base.escalate();
+    }
+
+    // Escalate if the last tool use was a destructive Bash command.
+    if let Some(last) = context.recent_tool_uses.last() {
+        if last.tool_name.eq_ignore_ascii_case("Bash") {
+            if contains_destructive_pattern(&last.input) && base < PermissionLevel::RequireApproval {
+                return base.escalate();
+            }
+        }
+    }
+
+    base
+}
+
+/// Assign a base permission level from the tool name and parameters,
+/// without considering conversation context.
+fn classify_tool_base(tool_name: &str, _params: &serde_json::Value) -> PermissionLevel {
+    match tool_name.to_ascii_lowercase().as_str() {
+        // Read-only tools are always safe.
+        "read" | "glob" | "grep" | "listfiles" | "websearch" | "webfetch" => {
+            PermissionLevel::Allow
+        }
+        // Write / edit tools need a prompt.
+        "write" | "filewrite" | "edit" | "fileedit" | "multiedit" => {
+            PermissionLevel::Prompt
+        }
+        // Bash and agent tools always require approval.
+        "bash" | "agent" | "task" => PermissionLevel::RequireApproval,
+        _ => PermissionLevel::Prompt,
+    }
+}
+
+/// Returns `true` if `path` points to a sensitive configuration location that
+/// stores credentials, keys, or other high-value files.
+pub fn is_sensitive_path(path: &str) -> bool {
+    const SENSITIVE: &[&str] = &[
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".gpg",
+        ".config/1Password",
+        ".npmrc",
+        ".env",
+        ".netrc",
+        ".pypirc",
+        ".docker/config.json",
+        "keychain",
+    ];
+    SENSITIVE.iter().any(|s| path.contains(s))
+}
+
+/// Returns `true` if `cmd` matches a known destructive shell command pattern.
+pub fn contains_destructive_pattern(cmd: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "rm -rf",
+        "rm -r /",
+        "rm --no-preserve-root",
+        "dd if=",
+        "mkfs.",
+        "> /dev/",
+        "chmod -R 777",
+        "chmod 777 /",
+        "shred ",
+        "wipefs ",
+        ":(){:|:&};:",   // fork bomb
+    ];
+    PATTERNS.iter().any(|p| cmd.contains(p))
 }
 
 impl SafetyClassifier {
@@ -588,6 +740,8 @@ mod tests {
             recent_messages: vec![],
             is_git_repo: false,
             recently_modified_files: vec![],
+            recent_tool_uses: vec![],
+            session_edit_count: 0,
         };
         let decision = c
             .classify(&ctx, |_prompt, _max_tokens| async {

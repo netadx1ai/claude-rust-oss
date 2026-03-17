@@ -3,6 +3,9 @@
 use std::io::{self, Write as _};
 use std::time::{Duration, Instant};
 
+use fuzzy_matcher::FuzzyMatcher;
+use fuzzy_matcher::skim::SkimMatcherV2;
+
 use anyhow::Result;
 use crossterm::{
     cursor,
@@ -516,6 +519,61 @@ impl DiffDialogState {
     }
 }
 
+// ── Attachment types ──────────────────────────────────────────────────
+
+/// An image attachment pasted from the clipboard.
+#[derive(Debug, Clone)]
+pub struct ImageAttachment {
+    /// MIME type, e.g. `"image/png"`.
+    pub media_type: String,
+    /// Base64-encoded image data.
+    pub data: String,
+    /// `(compressed_bytes, original_bytes)`.
+    pub size: (usize, usize),
+}
+
+/// A text file attachment loaded from disk.
+#[derive(Debug, Clone)]
+pub struct TextAttachment {
+    /// Path to the attached file.
+    pub path: String,
+    /// File contents.
+    pub content: String,
+}
+
+/// A pending attachment waiting to be included in the next message.
+#[derive(Debug, Clone)]
+pub enum Attachment {
+    /// An image pasted from the clipboard.
+    Image(ImageAttachment),
+    /// A text file read from disk.
+    Text(TextAttachment),
+}
+
+/// An action that requires an additional input step before executing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingAction {
+    /// User is entering a file path to attach.
+    AttachFile,
+}
+
+/// Fuzzy-filter a list of history strings against a query.
+/// Returns `(text, score)` pairs sorted by score descending (best first).
+fn fuzzy_filter_history(query: &str, history: &[String]) -> Vec<(String, i64)> {
+    if query.is_empty() {
+        return history.iter().map(|s| (s.clone(), 0)).collect();
+    }
+    let matcher = SkimMatcherV2::default();
+    let mut results: Vec<(String, i64)> = history
+        .iter()
+        .filter_map(|item| {
+            matcher.fuzzy_match(item, query).map(|score| (item.clone(), score))
+        })
+        .collect();
+    results.sort_by(|a, b| b.1.cmp(&a.1));
+    results
+}
+
 /// Main TUI application state.
 pub struct App {
     /// Current application mode.
@@ -550,6 +608,14 @@ pub struct App {
     pub current_theme: Theme,
     /// Whether brief mode is enabled (affects output rendering).
     pub brief_mode: bool,
+    /// Attachments waiting to be sent with the next user message.
+    pub pending_attachments: Vec<Attachment>,
+    /// An action that requires a follow-up text input from the user.
+    pub pending_action: Option<PendingAction>,
+    /// Buffer used when collecting file paths for attachment.
+    pub file_path_buffer: String,
+    /// Status message to flash in the status bar (used for attachment feedback).
+    pub status_message: Option<String>,
     /// Channel to send user messages to the agent.
     user_tx: UserInputTx,
     /// Channel to send permission responses.
@@ -601,6 +667,10 @@ impl App {
             autocomplete: None,
             current_theme: theme,
             brief_mode: false,
+            pending_attachments: Vec::new(),
+            pending_action: None,
+            file_path_buffer: String::new(),
+            status_message: None,
             user_tx,
             permission_tx,
             keybindings,
@@ -842,6 +912,37 @@ impl App {
 
                 // ── Input-mode actions ─────────────────────────────
                 Action::Submit if self.mode == AppMode::Input => {
+                    // Check if we are waiting for a follow-up input.
+                    if let Some(pending) = self.pending_action.take() {
+                        match pending {
+                            PendingAction::AttachFile => {
+                                let path = self.input.text();
+                                let path = path.trim().to_string();
+                                if !path.is_empty() {
+                                    match std::fs::read_to_string(&path) {
+                                        Ok(content) => {
+                                            let attachment = TextAttachment {
+                                                path: path.clone(),
+                                                content,
+                                            };
+                                            self.pending_attachments.push(Attachment::Text(attachment));
+                                            self.status_message = Some(format!("File attached: {}", path));
+                                            self.output.push(Message::System(
+                                                format!("File attached: {path}. It will be included with your next message."),
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            self.output.push(Message::System(
+                                                format!("Failed to attach {path}: {e}"),
+                                            ));
+                                        }
+                                    }
+                                }
+                                self.input.clear();
+                                return;
+                            }
+                        }
+                    }
                     let text = self.input.text();
                     if !text.trim().is_empty() {
                         let text = self.input.submit();
@@ -1047,11 +1148,25 @@ impl App {
                 Action::Paste if self.mode == AppMode::Input => {
                     // Try image first, then text.
                     match crate::clipboard::read_clipboard_image() {
-                        Ok(Some(_image_bytes)) => {
-                            // Image found in clipboard — notify the user.
-                            // Full base64 image attachment support is a TODO.
+                        Ok(Some(image_bytes)) => {
+                            // Encode the image as base64 and store as a pending attachment.
+                            use base64::Engine as _;
+                            let media_type = "image/png".to_string();
+                            let original_len = image_bytes.len();
+                            let base64_data = base64::engine::general_purpose::STANDARD
+                                .encode(&image_bytes);
+                            let attachment = ImageAttachment {
+                                media_type,
+                                data: base64_data,
+                                size: (original_len, original_len),
+                            };
+                            self.pending_attachments.push(Attachment::Image(attachment));
+                            self.status_message = Some(format!(
+                                "Image attached ({} bytes)",
+                                original_len
+                            ));
                             self.output.push(Message::System(
-                                "Image paste detected. Image attachments are not yet supported.".into(),
+                                format!("Image attached ({original_len} bytes). It will be included with your next message."),
                             ));
                         }
                         _ => {
@@ -1069,6 +1184,15 @@ impl App {
                             }
                         }
                     }
+                    return;
+                }
+                Action::AttachFile if self.mode == AppMode::Input => {
+                    // Set up a pending action so the next Enter submits a file path.
+                    self.pending_action = Some(PendingAction::AttachFile);
+                    self.file_path_buffer.clear();
+                    self.output.push(Message::System(
+                        "Enter file path to attach (type path and press Enter):".into(),
+                    ));
                     return;
                 }
                 Action::PushToTalk => {
@@ -1408,12 +1532,13 @@ impl App {
                         if let Some(ref mut hs) = self.history_search {
                             hs.query.push(c);
                             let history = self.input.history_all();
-                            let query_lower = hs.query.to_lowercase();
-                            let matches: Vec<usize> = history
+                            let fuzzy_results = fuzzy_filter_history(&hs.query, &history);
+                            // Re-map fuzzy results back to original history indices, preserving score order.
+                            let matches: Vec<usize> = fuzzy_results
                                 .iter()
-                                .enumerate()
-                                .filter(|(_, h)| h.to_lowercase().contains(&query_lower))
-                                .map(|(i, _)| i)
+                                .filter_map(|(text, _)| {
+                                    history.iter().position(|h| h == text)
+                                })
                                 .collect();
                             hs.update_matches(matches);
                         }
@@ -1422,12 +1547,12 @@ impl App {
                         if let Some(ref mut hs) = self.history_search {
                             hs.query.pop();
                             let history = self.input.history_all();
-                            let query_lower = hs.query.to_lowercase();
-                            let matches: Vec<usize> = history
+                            let fuzzy_results = fuzzy_filter_history(&hs.query, &history);
+                            let matches: Vec<usize> = fuzzy_results
                                 .iter()
-                                .enumerate()
-                                .filter(|(_, h)| h.to_lowercase().contains(&query_lower))
-                                .map(|(i, _)| i)
+                                .filter_map(|(text, _)| {
+                                    history.iter().position(|h| h == text)
+                                })
                                 .collect();
                             hs.update_matches(matches);
                         }

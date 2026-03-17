@@ -618,6 +618,8 @@ impl AgentLoop {
             preferred_shell: None,
             agent_spawner: self.agent_spawner.clone(),
             denied_path_patterns: Vec::new(),
+            token_saver: false,
+            mcp_manager: None,
         }
     }
 
@@ -916,13 +918,14 @@ fn convert_blocks_to_api(
                     },
                 ))
             }
-            // Image and ToolReference blocks are not directly representable
-            // in the API content block format for tool results; serialize as text.
+            // Image blocks: emit a proper API image content block with base64 source.
             claude_tools::ContentBlock::Image { source } => {
-                Some(claude_api::types::ContentBlock::Text(
-                    claude_api::types::TextBlock {
-                        text: format!("[Image: {}]", source.media_type),
-                        cache_control: None,
+                Some(claude_api::types::ContentBlock::Image(
+                    claude_api::types::ImageBlock {
+                        source: claude_api::types::ImageSource::Base64 {
+                            media_type: source.media_type.clone(),
+                            data: source.data.clone(),
+                        },
                     },
                 ))
             }

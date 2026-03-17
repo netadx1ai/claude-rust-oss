@@ -13,6 +13,7 @@
 pub mod agent;
 pub mod bash;
 pub mod cron;
+pub mod image_resize;
 pub mod dispatch;
 pub mod edit;
 pub mod glob_tool;
@@ -35,6 +36,7 @@ pub use dispatch::ToolDispatcher;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use claude_mcp::McpManager;
 use claude_permissions::checker::PermissionChecker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -231,6 +233,11 @@ pub struct ToolContext {
     /// Glob patterns for paths that should be denied/excluded from Glob and
     /// Grep search results. Populated from permission deny rules.
     pub denied_path_patterns: Vec<String>,
+    /// Whether token-saver output mode is enabled.
+    /// When true, large bash output is compressed to first+last 500 chars.
+    pub token_saver: bool,
+    /// Optional MCP manager for calling MCP tools directly.
+    pub mcp_manager: Option<Arc<McpManager>>,
 }
 
 impl std::fmt::Debug for ToolContext {

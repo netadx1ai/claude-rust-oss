@@ -3,6 +3,7 @@
 //! When the user types `/` at the start of input, shows a filtered list of
 //! available slash commands. Tab/Enter selects, Esc dismisses.
 
+use claude_skills::registry::SkillRegistry;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -104,6 +105,45 @@ impl AutocompleteState {
             state: self,
             colors: colors.clone(),
         }
+    }
+}
+
+/// A single autocomplete command entry with metadata.
+#[derive(Debug, Clone)]
+pub struct AutocompleteItem {
+    /// The slash command string, e.g. `"/compact"`.
+    pub command: String,
+    /// Short description of what the command does.
+    pub description: String,
+    /// Category: `"builtin"` or `"skill"`.
+    pub category: String,
+}
+
+impl AutocompleteState {
+    /// Build a list of all autocomplete commands by merging builtins with skills
+    /// from the provided registry.
+    pub fn load_from_registry(registry: &SkillRegistry) -> Vec<AutocompleteItem> {
+        let mut commands = Self::builtin_commands();
+        for skill in registry.list_invocable() {
+            commands.push(AutocompleteItem {
+                command: format!("/{}", skill.name),
+                description: skill.description.clone(),
+                category: "skill".to_string(),
+            });
+        }
+        commands
+    }
+
+    /// Return the hardcoded built-in commands as `AutocompleteItem` values.
+    fn builtin_commands() -> Vec<AutocompleteItem> {
+        SLASH_COMMANDS
+            .iter()
+            .map(|cmd| AutocompleteItem {
+                command: cmd.to_string(),
+                description: String::new(),
+                category: "builtin".to_string(),
+            })
+            .collect()
     }
 }
 

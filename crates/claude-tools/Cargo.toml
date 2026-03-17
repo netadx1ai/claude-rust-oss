@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 claude-config = { workspace = true }
+claude-mcp = { workspace = true }
 claude-permissions = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -23,3 +24,5 @@ shell-escape = { workspace = true }
 similar = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg"] }
+cron = { workspace = true }

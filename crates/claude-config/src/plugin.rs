@@ -1,9 +1,10 @@
 //! Plugin system stub for Claude Code.
 //!
-//! Provides manifest parsing and plugin discovery for the `.claude-plugin/`
-//! convention.
+//! Provides manifest parsing, plugin discovery for the `.claude-plugin/`
+//! convention, and the async `PluginManager` execution lifecycle.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,183 @@ pub fn discover_plugins(plugins_dir: &Path) -> Vec<PluginManifest> {
     }
 
     plugins
+}
+
+// ---------------------------------------------------------------------------
+// PluginState — runtime state for a single loaded plugin
+// ---------------------------------------------------------------------------
+
+/// Runtime state for a loaded plugin.
+#[derive(Debug)]
+pub struct PluginState {
+    /// Plugin name (from manifest).
+    pub name: String,
+    /// The parsed plugin manifest.
+    pub manifest: PluginManifest,
+    /// Absolute path to the plugin directory.
+    pub plugin_dir: PathBuf,
+    /// Whether this plugin is currently active.
+    pub enabled: bool,
+}
+
+// ---------------------------------------------------------------------------
+// PluginManager — async plugin lifecycle manager
+// ---------------------------------------------------------------------------
+
+/// Manages discovery, loading, and hook invocation for Claude Code plugins.
+///
+/// Plugins live under `~/.claude/plugins/<name>/` and are described by a
+/// `plugin.json` manifest at the root of each plugin directory.
+pub struct PluginManager {
+    plugins: Vec<PluginState>,
+}
+
+impl PluginManager {
+    /// Create a new, empty plugin manager.
+    pub fn new() -> Self {
+        Self { plugins: Vec::new() }
+    }
+
+    /// Discover and load plugins from `~/.claude/plugins/`.
+    ///
+    /// Each subdirectory that contains a `plugin.json` at its root is loaded
+    /// as a plugin.  Directories with missing or malformed manifests are
+    /// skipped with a warning.
+    pub async fn discover_plugins(&mut self) -> Result<()> {
+        let plugins_dir = crate::dirs::plugins_dir();
+
+        if !plugins_dir.exists() {
+            return Ok(());
+        }
+
+        let mut entries = tokio::fs::read_dir(&plugins_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let manifest_path = dir.join("plugin.json");
+            if !manifest_path.exists() {
+                continue;
+            }
+            match self.load_plugin(&dir, &manifest_path).await {
+                Ok(state) => {
+                    tracing::info!("Loaded plugin: {}", state.name);
+                    self.plugins.push(state);
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to load plugin at {:?}: {}", dir, e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Load a single plugin from the given directory and manifest path.
+    async fn load_plugin(
+        &self,
+        plugin_dir: &Path,
+        manifest_path: &Path,
+    ) -> Result<PluginState> {
+        let content = tokio::fs::read_to_string(manifest_path).await
+            .with_context(|| format!("reading plugin manifest: {}", manifest_path.display()))?;
+        let manifest: PluginManifest = serde_json::from_str(&content)
+            .with_context(|| format!("parsing plugin manifest: {}", manifest_path.display()))?;
+        Ok(PluginState {
+            name: manifest.name.clone(),
+            manifest,
+            plugin_dir: plugin_dir.to_path_buf(),
+            enabled: true,
+        })
+    }
+
+    /// Invoke a named hook on all enabled plugins that declare it.
+    ///
+    /// The hook name is passed as the first argument to the plugin entry point.
+    /// Environment variables in `env` are added to the process environment.
+    /// Returns the captured stdout from each plugin that handled the hook.
+    pub async fn invoke_hook(
+        &self,
+        hook_name: &str,
+        env: &HashMap<String, String>,
+    ) -> Result<Vec<String>> {
+        let mut outputs = Vec::new();
+
+        for plugin in &self.plugins {
+            if !plugin.enabled {
+                continue;
+            }
+
+            // Check that this plugin declares the hook.
+            // Hooks are stored in the server config; if none is declared we skip.
+            // For future extensibility, also accept plugins with no server config
+            // as long as the hook appears in a dedicated "hooks" field if present.
+            // Currently the PluginManifest uses PluginServer.entry_point.
+            let entry_point = match plugin.manifest.server.as_ref() {
+                Some(server) => plugin.plugin_dir.join(&server.entry_point),
+                None => {
+                    tracing::debug!(
+                        "Plugin '{}' has no server entry point; skipping hook '{}'",
+                        plugin.name, hook_name
+                    );
+                    continue;
+                }
+            };
+
+            match tokio::process::Command::new(&entry_point)
+                .arg(hook_name)
+                .envs(env)
+                .output()
+                .await
+            {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                    if !stdout.is_empty() {
+                        outputs.push(stdout);
+                    }
+                    if !out.status.success() {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        tracing::warn!(
+                            "Plugin '{}' hook '{}' exited with {:?}: {}",
+                            plugin.name, hook_name, out.status.code(), stderr.trim()
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Plugin '{}' hook '{}' failed to spawn: {}",
+                        plugin.name, hook_name, e
+                    );
+                }
+            }
+        }
+
+        Ok(outputs)
+    }
+
+    /// Return a slice of all loaded plugins.
+    pub fn list_plugins(&self) -> &[PluginState] {
+        &self.plugins
+    }
+
+    /// Enable or disable a plugin by name.
+    ///
+    /// Returns `true` if a plugin with that name was found.
+    pub fn set_enabled(&mut self, name: &str, enabled: bool) -> bool {
+        for plugin in &mut self.plugins {
+            if plugin.name == name {
+                plugin.enabled = enabled;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Default for PluginManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]

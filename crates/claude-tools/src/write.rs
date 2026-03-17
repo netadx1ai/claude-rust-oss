@@ -114,17 +114,41 @@ impl Tool for WriteTool {
             }
         }
 
-        // Normalize line endings based on what the file already uses, or platform default.
-        let normalized_content = if is_existing {
-            let old_content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-            normalize_line_endings(&content, detect_line_ending(&old_content))
+        // For existing files, detect encoding and line ending from raw bytes.
+        let (file_encoding, normalized_content) = if is_existing {
+            let raw_bytes = tokio::fs::read(&path).await.unwrap_or_default();
+            let encoding = detect_encoding(&raw_bytes);
+            // Decode to string for line-ending detection (strip BOM for read).
+            let old_str = match encoding {
+                FileEncoding::Utf16Le => {
+                    let words: Vec<u16> = raw_bytes[2..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&words).to_string()
+                }
+                FileEncoding::Utf16Be => {
+                    let words: Vec<u16> = raw_bytes[2..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&words).to_string()
+                }
+                FileEncoding::Utf8Bom => {
+                    String::from_utf8_lossy(&raw_bytes[3..]).to_string()
+                }
+                FileEncoding::Utf8 => String::from_utf8_lossy(&raw_bytes).to_string(),
+            };
+            let line_ending = detect_line_ending(&old_str);
+            let nc = normalize_line_endings(&content, line_ending);
+            (encoding, nc)
         } else {
             let platform_ending = if cfg!(target_os = "windows") {
                 LineEnding::CrLf
             } else {
                 LineEnding::Lf
             };
-            normalize_line_endings(&content, platform_ending)
+            (FileEncoding::Utf8, normalize_line_endings(&content, platform_ending))
         };
 
         // Create parent directories.
@@ -134,7 +158,7 @@ impl Tool for WriteTool {
             }
         }
 
-        // Generate diff for existing files.
+        // Generate diff for existing files (compare as UTF-8 text).
         let diff_msg = if is_existing {
             let old_content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
             let diff = TextDiff::from_lines(&old_content, &normalized_content);
@@ -151,8 +175,9 @@ impl Tool for WriteTool {
             format!("(new file: {} bytes)", normalized_content.len())
         };
 
-        // Write the file.
-        tokio::fs::write(&path, &normalized_content).await?;
+        // Write the file, preserving the original encoding for existing files.
+        let write_bytes = encode_with_encoding(&normalized_content, file_encoding);
+        tokio::fs::write(&path, &write_bytes).await?;
 
         // Update mtime in read state.
         let new_metadata = tokio::fs::metadata(&path).await?;
@@ -175,6 +200,66 @@ impl Tool for WriteTool {
     }
 
 }
+
+// ---------------------------------------------------------------------------
+// Encoding detection
+// ---------------------------------------------------------------------------
+
+/// File byte encoding detected from a BOM prefix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FileEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+/// Detect the encoding of a file's raw bytes by inspecting the BOM.
+fn detect_encoding(bytes: &[u8]) -> FileEncoding {
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        return FileEncoding::Utf8Bom;
+    }
+    if bytes.len() >= 2 {
+        if bytes[0] == 0xFF && bytes[1] == 0xFE {
+            return FileEncoding::Utf16Le;
+        }
+        if bytes[0] == 0xFE && bytes[1] == 0xFF {
+            return FileEncoding::Utf16Be;
+        }
+    }
+    FileEncoding::Utf8
+}
+
+/// Encode `content` (a UTF-8 Rust string) into bytes using the given file
+/// encoding, adding the appropriate BOM where required.
+fn encode_with_encoding(content: &str, encoding: FileEncoding) -> Vec<u8> {
+    match encoding {
+        FileEncoding::Utf8 => content.as_bytes().to_vec(),
+        FileEncoding::Utf8Bom => {
+            let mut v = vec![0xEF, 0xBB, 0xBF];
+            v.extend_from_slice(content.as_bytes());
+            v
+        }
+        FileEncoding::Utf16Le => {
+            let mut v = vec![0xFF, 0xFE]; // BOM
+            for unit in content.encode_utf16() {
+                v.push((unit & 0xFF) as u8);
+                v.push((unit >> 8) as u8);
+            }
+            v
+        }
+        FileEncoding::Utf16Be => {
+            let mut v = vec![0xFE, 0xFF]; // BOM
+            for unit in content.encode_utf16() {
+                v.push((unit >> 8) as u8);
+                v.push((unit & 0xFF) as u8);
+            }
+            v
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
 enum LineEnding {

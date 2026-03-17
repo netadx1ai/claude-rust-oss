@@ -354,6 +354,40 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub teleport_enabled: Option<bool>,
 
+    // ── Token efficiency ─────────────────────────────────
+    /// Token-saver output mode: compress large bash output to first+last 500 chars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_saver: Option<bool>,
+
+    // ── Feature flags ─────────────────────────────────
+    /// Enable streaming tool execution (CC_FEATURE_STREAMING_TOOL_EXEC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_streaming_tool_execution: Option<bool>,
+
+    /// Enable new permissions UI (CC_FEATURE_NEW_PERMS_UI).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_new_permissions_ui: Option<bool>,
+
+    /// Enable compact mode (CC_FEATURE_COMPACT).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_compact_mode: Option<bool>,
+
+    /// Enable MCP (CC_FEATURE_MCP; defaults to true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_mcp_enabled: Option<bool>,
+
+    /// Enable DPoP for enterprise OAuth (CC_FEATURE_DPOP).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_dpop_enabled: Option<bool>,
+
+    /// Enable token saver feature flag (CC_FEATURE_TOKEN_SAVER).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_token_saver: Option<bool>,
+
+    /// Enable Linux sandbox (CC_FEATURE_LINUX_SANDBOX).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_linux_sandbox: Option<bool>,
+
     /// Catch-all for unknown / future settings.
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
@@ -434,6 +468,14 @@ impl Settings {
             || self.managed_mcp_servers.is_some()
             || self.remote_session_default.is_some()
             || self.teleport_enabled.is_some()
+            || self.token_saver.is_some()
+            || self.feature_streaming_tool_execution.is_some()
+            || self.feature_new_permissions_ui.is_some()
+            || self.feature_compact_mode.is_some()
+            || self.feature_mcp_enabled.is_some()
+            || self.feature_dpop_enabled.is_some()
+            || self.feature_token_saver.is_some()
+            || self.feature_linux_sandbox.is_some()
             || !self.extra.is_empty()
     }
 
@@ -529,6 +571,14 @@ impl Settings {
         merge_field!(batch_concurrency);
         merge_field!(remote_session_default);
         merge_field!(teleport_enabled);
+        merge_field!(token_saver);
+        merge_field!(feature_streaming_tool_execution);
+        merge_field!(feature_new_permissions_ui);
+        merge_field!(feature_compact_mode);
+        merge_field!(feature_mcp_enabled);
+        merge_field!(feature_dpop_enabled);
+        merge_field!(feature_token_saver);
+        merge_field!(feature_linux_sandbox);
 
         // Array fields — concatenate, deduplicating entries.
         merge_array!(allowed_tools);
@@ -733,6 +783,18 @@ impl SettingsManager {
         s.auto_compact_enabled = env_bool("CC_FEATURE_AUTO_COMPACT");
         s.file_checkpointing_enabled = env_bool("CC_FEATURE_FILE_CHECKPOINTING");
         s.disable_telemetry = env_bool("CC_FEATURE_TELEMETRY_DISABLED");
+
+        // Extended feature flags.
+        s.feature_streaming_tool_execution = env_bool("CC_FEATURE_STREAMING_TOOL_EXEC");
+        s.feature_new_permissions_ui = env_bool("CC_FEATURE_NEW_PERMS_UI");
+        s.feature_compact_mode = env_bool("CC_FEATURE_COMPACT");
+        // MCP is enabled by default; the env var can explicitly disable it.
+        s.feature_mcp_enabled = std::env::var("CC_FEATURE_MCP").ok().map(|v| {
+            matches!(v.as_str(), "1" | "true" | "yes" | "on")
+        });
+        s.feature_dpop_enabled = env_bool("CC_FEATURE_DPOP");
+        s.feature_token_saver = env_bool("CC_FEATURE_TOKEN_SAVER");
+        s.feature_linux_sandbox = env_bool("CC_FEATURE_LINUX_SANDBOX");
 
         s
     }
