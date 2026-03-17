@@ -1,0 +1,356 @@
+//! GrepTool — search file contents using ripgrep.
+//!
+//! Features:
+//! - Execute system ripgrep binary
+//! - All rg flags: -B, -A, -C, -n, -i, --type, --glob, -U (multiline)
+//! - Three output modes: content, files_with_matches, count
+//! - head_limit and offset for pagination
+//! - Results sorted by mtime for files_with_matches mode
+
+use crate::{Tool, ToolContext, ToolPromptContext, ToolResult};
+use anyhow::{bail, Result};
+use async_trait::async_trait;
+use std::path::PathBuf;
+
+pub struct GrepTool;
+
+#[async_trait]
+impl Tool for GrepTool {
+    fn name(&self) -> &str {
+        "Grep"
+    }
+
+    fn description(&self) -> &str {
+        "Search file contents using ripgrep"
+    }
+
+    fn prompt(&self, _ctx: &ToolPromptContext) -> String {
+        "A powerful search tool built on ripgrep.\n\
+         Supports full regex syntax, file type filters, glob filters.\n\
+         Output modes: content, files_with_matches, count.\n\
+         Use head_limit/offset for pagination."
+            .to_string()
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "required": ["pattern"],
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "Regex pattern to search for"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "File or directory to search in (defaults to cwd)"
+                },
+                "glob": {
+                    "type": "string",
+                    "description": "Glob pattern to filter files"
+                },
+                "type": {
+                    "type": "string",
+                    "description": "File type to search (e.g. js, py, rust)"
+                },
+                "output_mode": {
+                    "type": "string",
+                    "enum": ["content", "files_with_matches", "count"],
+                    "description": "Output mode (default: files_with_matches)"
+                },
+                "-A": {
+                    "type": "number",
+                    "description": "Lines after each match"
+                },
+                "-B": {
+                    "type": "number",
+                    "description": "Lines before each match"
+                },
+                "-C": {
+                    "type": "number",
+                    "description": "Context lines (alias for context)"
+                },
+                "context": {
+                    "type": "number",
+                    "description": "Lines before and after each match"
+                },
+                "-n": {
+                    "type": "boolean",
+                    "description": "Show line numbers (default true)"
+                },
+                "-i": {
+                    "type": "boolean",
+                    "description": "Case insensitive search"
+                },
+                "multiline": {
+                    "type": "boolean",
+                    "description": "Enable multiline matching"
+                },
+                "head_limit": {
+                    "type": "number",
+                    "description": "Limit output to first N entries"
+                },
+                "offset": {
+                    "type": "number",
+                    "description": "Skip first N entries"
+                }
+            }
+        })
+    }
+
+    fn is_read_only(&self, _input: &serde_json::Value) -> bool {
+        true
+    }
+
+    fn is_concurrency_safe(&self, _input: &serde_json::Value) -> bool {
+        true
+    }
+
+    async fn validate_input(&self, input: &serde_json::Value, _ctx: &ToolContext) -> Result<()> {
+        let pattern = input
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if pattern.is_empty() {
+            bail!("pattern is required");
+        }
+        Ok(())
+    }
+
+    async fn execute(&self, input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
+        let pattern = input["pattern"].as_str().unwrap_or("").to_string();
+        let search_path = input
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ctx.cwd.clone());
+        let output_mode = input
+            .get("output_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("files_with_matches");
+        let head_limit = input
+            .get("head_limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let offset = input
+            .get("offset")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+
+        // Find ripgrep binary.
+        let rg_path = find_ripgrep()?;
+
+        // Build command.
+        let mut cmd = tokio::process::Command::new(&rg_path);
+
+        // Output mode flags.
+        match output_mode {
+            "files_with_matches" => {
+                cmd.arg("--files-with-matches");
+            }
+            "count" => {
+                cmd.arg("--count");
+            }
+            "content" | _ => {
+                // Show line numbers by default for content mode.
+                let show_line_numbers = input
+                    .get("-n")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if show_line_numbers {
+                    cmd.arg("--line-number");
+                }
+            }
+        }
+
+        // Context flags (only for content mode).
+        if output_mode == "content" {
+            if let Some(context) = input
+                .get("-C")
+                .or_else(|| input.get("context"))
+                .and_then(|v| v.as_u64())
+            {
+                cmd.arg("-C").arg(context.to_string());
+            } else {
+                if let Some(before) = input.get("-B").and_then(|v| v.as_u64()) {
+                    cmd.arg("-B").arg(before.to_string());
+                }
+                if let Some(after) = input.get("-A").and_then(|v| v.as_u64()) {
+                    cmd.arg("-A").arg(after.to_string());
+                }
+            }
+        }
+
+        // Case insensitive.
+        if input.get("-i").and_then(|v| v.as_bool()).unwrap_or(false) {
+            cmd.arg("--ignore-case");
+        }
+
+        // Multiline.
+        if input
+            .get("multiline")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            cmd.arg("--multiline").arg("--multiline-dotall");
+        }
+
+        // File type filter.
+        if let Some(file_type) = input.get("type").and_then(|v| v.as_str()) {
+            cmd.arg("--type").arg(file_type);
+        }
+
+        // Glob filter — split on whitespace so "*.js *.ts" becomes two --glob args.
+        // Also handles single globs like "*.{js,ts}" without splitting.
+        if let Some(glob_pat) = input.get("glob").and_then(|v| v.as_str()) {
+            let parts: Vec<&str> = glob_pat.split_whitespace().collect();
+            if parts.len() > 1 {
+                for part in parts {
+                    cmd.arg("--glob").arg(part);
+                }
+            } else {
+                cmd.arg("--glob").arg(glob_pat);
+            }
+        }
+
+        // Limit line length to prevent excessively long lines consuming tokens.
+        cmd.arg("--max-columns").arg("500");
+
+        // Search hidden files (dotfiles), matching JS behavior.
+        cmd.arg("--hidden");
+
+        // Exclude VCS directories.
+        cmd.arg("--glob").arg("!.git");
+        cmd.arg("--glob").arg("!.svn");
+        cmd.arg("--glob").arg("!.hg");
+
+        // Exclude denied path patterns from permission rules.
+        for denied in &ctx.denied_path_patterns {
+            cmd.arg("--glob").arg(format!("!{denied}"));
+        }
+
+        // Pattern and path.
+        cmd.arg("--").arg(&pattern).arg(&search_path);
+
+        // Execute.
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let output = cmd.output().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        // ripgrep returns exit code 1 for "no matches" which is not an error.
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Ok(ToolResult::Error(format!(
+                "ripgrep error (exit {}): {stderr}",
+                output.status.code().unwrap_or(-1)
+            )));
+        }
+
+        if stdout.is_empty() {
+            return Ok(ToolResult::Text("No matches found.".to_string()));
+        }
+
+        // Convert absolute paths to relative paths from cwd for cleaner output.
+        let stdout = make_paths_relative(&stdout, &ctx.cwd);
+
+        // For files_with_matches mode, sort by mtime.
+        let result_text = if output_mode == "files_with_matches" {
+            sort_files_by_mtime(&stdout)
+        } else {
+            stdout
+        };
+
+        // Apply offset and head_limit.
+        let lines: Vec<&str> = result_text.lines().collect();
+        let total_lines = lines.len();
+
+        let start = offset.min(total_lines);
+        let end = if head_limit > 0 {
+            (start + head_limit).min(total_lines)
+        } else {
+            total_lines
+        };
+
+        let result: String = lines[start..end].join("\n");
+
+        if head_limit > 0 && end < total_lines {
+            Ok(ToolResult::Text(format!(
+                "{result}\n\n[Showing {}-{} of {total_lines} entries]",
+                start + 1,
+                end
+            )))
+        } else {
+            Ok(ToolResult::Text(result))
+        }
+    }
+
+}
+
+/// Find the ripgrep binary.
+fn find_ripgrep() -> Result<PathBuf> {
+    // Try the PATH first.
+    if let Ok(path) = which::which("rg") {
+        return Ok(path);
+    }
+
+    // Common locations.
+    let candidates = [
+        "/usr/local/bin/rg",
+        "/usr/bin/rg",
+        "/opt/homebrew/bin/rg",
+    ];
+    for candidate in candidates {
+        let path = PathBuf::from(candidate);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+
+    bail!("ripgrep (rg) not found. Install it with: brew install ripgrep")
+}
+
+/// Sort file paths by modification time (newest first).
+fn sort_files_by_mtime(files_output: &str) -> String {
+    let mut files: Vec<(String, std::time::SystemTime)> = files_output
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let path = PathBuf::from(line);
+            let mtime = path
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (line.to_string(), mtime)
+        })
+        .collect();
+
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+
+    files
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Convert absolute paths in ripgrep output to paths relative to cwd.
+///
+/// Handles both `files_with_matches` (plain paths) and `content` mode
+/// (paths followed by `:line:` or `-line-`).
+fn make_paths_relative(output: &str, cwd: &std::path::Path) -> String {
+    let cwd_prefix = format!("{}/", cwd.display());
+    output
+        .lines()
+        .map(|line| {
+            if line.starts_with(&cwd_prefix) {
+                line.strip_prefix(&cwd_prefix).unwrap_or(line).to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

@@ -1,0 +1,23 @@
+[package]
+name = "claude-tui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+claude-core = { workspace = true }
+claude-config = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+tui-textarea = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+pulldown-cmark = { workspace = true }
+similar = { workspace = true }
+tempfile = { workspace = true }
+syntect = { workspace = true }
+unicode-width = "0.2"
+arboard = { workspace = true }

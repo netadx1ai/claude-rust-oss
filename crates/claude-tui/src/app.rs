@@ -1,0 +1,2216 @@
+//! Main TUI application — event loop, terminal setup, and state management.
+
+use std::io::{self, Write as _};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use crossterm::{
+    cursor,
+    event::{DisableMouseCapture, EnableMouseCapture},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Alignment, Constraint, Flex, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
+    Terminal,
+};
+use tokio::sync::mpsc;
+
+use crate::{
+    diff::FileDiff,
+    events::{spawn_event_reader, AgentEvent, UiEvent},
+    input::InputState,
+    keybindings::{Action, KeybindingContext, KeybindingManager},
+    layout::compute_layout,
+    output::{Message, OutputState},
+    permission::{PermissionResponse, PermissionState},
+    status::StatusState,
+    theme::{Theme, ThemeColors},
+};
+
+/// Application mode — determines which UI element has focus and how keys are
+/// dispatched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppMode {
+    /// Normal input mode — user is typing a prompt.
+    Input,
+    /// The assistant is streaming a response.
+    Streaming,
+    /// A permission dialog is displayed.
+    PermissionPrompt,
+    /// A tool is executing (no user interaction needed).
+    ToolExecution,
+    /// Settings / configuration overlay.
+    Settings,
+    /// Model picker overlay.
+    ModelPicker,
+    /// Theme picker overlay.
+    ThemePicker,
+    /// History search overlay (Ctrl+R).
+    HistorySearch,
+    /// Todo list panel.
+    TodoPanel,
+    /// Diff dialog for reviewing file edits.
+    DiffDialog,
+    /// Transcript view overlay (Ctrl+O).
+    Transcript,
+    /// Tab completion / autocomplete popup.
+    Autocomplete,
+}
+
+/// Channel type for sending user text to the agent layer.
+pub type UserInputTx = mpsc::UnboundedSender<String>;
+
+/// Channel type for sending permission responses to the agent layer.
+pub type PermissionTx = mpsc::UnboundedSender<(String, PermissionResponse)>;
+
+// ── Settings panel state ──────────────────────────────────────────────
+
+/// A single setting entry for the settings panel.
+#[derive(Debug, Clone)]
+pub struct SettingEntry {
+    /// Display name of the setting.
+    pub label: String,
+    /// Current value as a displayable string.
+    pub value: String,
+    /// Whether this setting is a boolean toggle.
+    pub is_toggle: bool,
+}
+
+/// State for the settings overlay panel.
+#[derive(Debug)]
+pub struct SettingsState {
+    /// List of setting entries.
+    pub entries: Vec<SettingEntry>,
+    /// Currently selected index.
+    pub selected: usize,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            entries: vec![
+                SettingEntry {
+                    label: "Theme".to_string(),
+                    value: "Dark".to_string(),
+                    is_toggle: false,
+                },
+                SettingEntry {
+                    label: "Vim Mode".to_string(),
+                    value: "Off".to_string(),
+                    is_toggle: true,
+                },
+                SettingEntry {
+                    label: "Show Thinking".to_string(),
+                    value: "On".to_string(),
+                    is_toggle: true,
+                },
+                SettingEntry {
+                    label: "Auto Accept".to_string(),
+                    value: "Off".to_string(),
+                    is_toggle: true,
+                },
+                SettingEntry {
+                    label: "Brief Mode".to_string(),
+                    value: "Off".to_string(),
+                    is_toggle: true,
+                },
+                SettingEntry {
+                    label: "Fast Mode".to_string(),
+                    value: "Off".to_string(),
+                    is_toggle: true,
+                },
+            ],
+            selected: 0,
+        }
+    }
+}
+
+impl SettingsState {
+    /// Move selection up.
+    pub fn select_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move selection down.
+    pub fn select_down(&mut self) {
+        if self.selected + 1 < self.entries.len() {
+            self.selected += 1;
+        }
+    }
+
+    /// Toggle the currently selected setting (if it's a toggle).
+    /// Returns the label and new value so the caller can apply side effects.
+    pub fn toggle_selected(&mut self) -> Option<(String, String)> {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            if entry.is_toggle {
+                entry.value = if entry.value == "On" {
+                    "Off".to_string()
+                } else {
+                    "On".to_string()
+                };
+                return Some((entry.label.clone(), entry.value.clone()));
+            }
+            // For non-toggle entries (like Theme), cycle through options.
+            if entry.label == "Theme" {
+                entry.value = match entry.value.as_str() {
+                    "Dark" => "Light".to_string(),
+                    "Light" => "Dark (Daltonized)".to_string(),
+                    "Dark (Daltonized)" => "Light (Daltonized)".to_string(),
+                    "Light (Daltonized)" => "Dark ANSI".to_string(),
+                    "Dark ANSI" => "Light ANSI".to_string(),
+                    "Light ANSI" => "Auto".to_string(),
+                    _ => "Dark".to_string(),
+                };
+                return Some((entry.label.clone(), entry.value.clone()));
+            }
+        }
+        None
+    }
+}
+
+// ── Model picker state ────────────────────────────────────────────────
+
+/// State for the model picker overlay.
+#[derive(Debug)]
+pub struct ModelPickerState {
+    /// Available models.
+    pub models: Vec<String>,
+    /// Currently selected index.
+    pub selected: usize,
+    /// Currently active model name.
+    pub current: String,
+}
+
+impl ModelPickerState {
+    pub fn new(current: String) -> Self {
+        let models = vec![
+            "claude-sonnet-4-20250514".to_string(),
+            "claude-opus-4-20250514".to_string(),
+            "claude-haiku-3-20250630".to_string(),
+        ];
+        let selected = models
+            .iter()
+            .position(|m| m == &current)
+            .unwrap_or(0);
+        Self {
+            models,
+            selected,
+            current,
+        }
+    }
+
+    /// Move selection up.
+    pub fn select_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move selection down.
+    pub fn select_down(&mut self) {
+        if self.selected + 1 < self.models.len() {
+            self.selected += 1;
+        }
+    }
+
+    /// Return the selected model name.
+    pub fn selected_model(&self) -> &str {
+        &self.models[self.selected]
+    }
+}
+
+// ── Theme picker state ────────────────────────────────────────────────
+
+/// State for the theme picker overlay.
+#[derive(Debug)]
+pub struct ThemePickerState {
+    /// All available themes.
+    pub themes: Vec<Theme>,
+    /// Currently selected index.
+    pub selected: usize,
+    /// Whether the preview is currently applied.
+    pub preview_active: bool,
+    /// The original theme to revert to on cancel.
+    pub original_colors: ThemeColors,
+}
+
+impl ThemePickerState {
+    /// Create a new theme picker with all available themes.
+    pub fn new(current_colors: ThemeColors) -> Self {
+        let themes = vec![
+            Theme::Dark,
+            Theme::Light,
+            Theme::DarkDaltonized,
+            Theme::LightDaltonized,
+            Theme::DarkAnsi,
+            Theme::LightAnsi,
+            Theme::Auto,
+        ];
+        Self {
+            themes,
+            selected: 0,
+            preview_active: true,
+            original_colors: current_colors,
+        }
+    }
+
+    /// Move selection up.
+    pub fn select_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move selection down.
+    pub fn select_down(&mut self) {
+        if self.selected + 1 < self.themes.len() {
+            self.selected += 1;
+        }
+    }
+
+    /// Return the currently selected theme.
+    pub fn selected_theme(&self) -> Theme {
+        self.themes[self.selected]
+    }
+
+    /// Return a display name for a theme.
+    pub fn theme_name(theme: &Theme) -> &'static str {
+        match theme {
+            Theme::Dark => "Dark",
+            Theme::Light => "Light",
+            Theme::DarkDaltonized => "Dark (Daltonized)",
+            Theme::LightDaltonized => "Light (Daltonized)",
+            Theme::DarkAnsi => "Dark ANSI",
+            Theme::LightAnsi => "Light ANSI",
+            Theme::Auto => "Auto",
+        }
+    }
+}
+
+// ── History search state ─────────────────────────────────────────────
+
+/// State for the history search overlay (Ctrl+R).
+#[derive(Debug)]
+pub struct HistorySearchState {
+    /// Current search query.
+    pub query: String,
+    /// Indices into input history that match the current query.
+    pub matches: Vec<usize>,
+    /// Currently highlighted match index (within `matches`).
+    pub selected: usize,
+}
+
+impl HistorySearchState {
+    pub fn new() -> Self {
+        Self {
+            query: String::new(),
+            matches: Vec::new(),
+            selected: 0,
+        }
+    }
+
+    /// Move selection up.
+    pub fn select_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move selection down.
+    pub fn select_down(&mut self) {
+        if !self.matches.is_empty() && self.selected + 1 < self.matches.len() {
+            self.selected += 1;
+        }
+    }
+
+    /// Update matches from a search result.
+    pub fn update_matches(&mut self, matches: Vec<usize>) {
+        self.matches = matches;
+        if self.selected >= self.matches.len() {
+            self.selected = 0;
+        }
+    }
+
+    /// Return the history index of the currently selected match.
+    pub fn selected_history_index(&self) -> Option<usize> {
+        self.matches.get(self.selected).copied()
+    }
+}
+
+// ── Todo panel state ─────────────────────────────────────────────────
+
+/// Status of a todo item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+impl TodoStatus {
+    /// Cycle to the next status.
+    pub fn next(self) -> Self {
+        match self {
+            TodoStatus::Pending => TodoStatus::InProgress,
+            TodoStatus::InProgress => TodoStatus::Completed,
+            TodoStatus::Completed => TodoStatus::Pending,
+        }
+    }
+
+    /// Display symbol for the status.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            TodoStatus::Pending => "[ ]",
+            TodoStatus::InProgress => "[~]",
+            TodoStatus::Completed => "[x]",
+        }
+    }
+}
+
+/// A single todo item.
+#[derive(Debug, Clone)]
+pub struct TodoItem {
+    /// Content text of the todo.
+    pub content: String,
+    /// Current status.
+    pub status: TodoStatus,
+}
+
+/// State for the todo panel overlay.
+#[derive(Debug)]
+pub struct TodoPanelState {
+    /// List of todo items.
+    pub todos: Vec<TodoItem>,
+    /// Currently selected index.
+    pub selected: usize,
+    /// Whether the user is currently editing a todo inline.
+    pub editing: bool,
+    /// Buffer for inline editing / new item entry.
+    pub edit_buffer: String,
+}
+
+impl Default for TodoPanelState {
+    fn default() -> Self {
+        Self {
+            todos: Vec::new(),
+            selected: 0,
+            editing: false,
+            edit_buffer: String::new(),
+        }
+    }
+}
+
+impl TodoPanelState {
+    /// Move selection up.
+    pub fn select_up(&mut self) {
+        if !self.editing {
+            self.selected = self.selected.saturating_sub(1);
+        }
+    }
+
+    /// Move selection down.
+    pub fn select_down(&mut self) {
+        if !self.editing && !self.todos.is_empty() && self.selected + 1 < self.todos.len() {
+            self.selected += 1;
+        }
+    }
+
+    /// Toggle the status of the currently selected todo.
+    pub fn toggle_status(&mut self) {
+        if let Some(todo) = self.todos.get_mut(self.selected) {
+            todo.status = todo.status.next();
+        }
+    }
+
+    /// Delete the currently selected todo.
+    pub fn delete_selected(&mut self) {
+        if !self.todos.is_empty() {
+            self.todos.remove(self.selected);
+            if self.selected >= self.todos.len() && self.selected > 0 {
+                self.selected -= 1;
+            }
+        }
+    }
+
+    /// Start adding a new todo item.
+    pub fn start_add(&mut self) {
+        self.editing = true;
+        self.edit_buffer.clear();
+    }
+
+    /// Start editing the currently selected todo inline.
+    pub fn start_edit(&mut self) {
+        if let Some(todo) = self.todos.get(self.selected) {
+            self.editing = true;
+            self.edit_buffer = todo.content.clone();
+        }
+    }
+
+    /// Confirm the current edit/add operation.
+    pub fn confirm_edit(&mut self) {
+        if self.edit_buffer.trim().is_empty() {
+            self.editing = false;
+            self.edit_buffer.clear();
+            return;
+        }
+        if self.selected < self.todos.len() && self.todos.get(self.selected).is_some() {
+            self.todos[self.selected].content = self.edit_buffer.clone();
+        } else {
+            self.todos.push(TodoItem {
+                content: self.edit_buffer.clone(),
+                status: TodoStatus::Pending,
+            });
+            self.selected = self.todos.len() - 1;
+        }
+        self.editing = false;
+        self.edit_buffer.clear();
+    }
+
+    /// Cancel the current edit.
+    pub fn cancel_edit(&mut self) {
+        self.editing = false;
+        self.edit_buffer.clear();
+    }
+}
+
+// ── Diff dialog state ────────────────────────────────────────────────
+
+/// State for the diff dialog overlay.
+#[derive(Debug)]
+pub struct DiffDialogState {
+    /// Path to the file being modified.
+    pub file_path: String,
+    /// Original file content.
+    pub old_content: String,
+    /// New file content.
+    pub new_content: String,
+    /// Vertical scroll offset within the diff view.
+    pub scroll: u16,
+    /// User decision: `None` = pending, `Some(true)` = accepted, `Some(false)` = rejected.
+    pub accepted: Option<bool>,
+}
+
+impl DiffDialogState {
+    pub fn new(file_path: String, old_content: String, new_content: String) -> Self {
+        Self {
+            file_path,
+            old_content,
+            new_content,
+            scroll: 0,
+            accepted: None,
+        }
+    }
+
+    /// Build a `FileDiff` for rendering.
+    pub fn file_diff(&self) -> FileDiff {
+        FileDiff::new(&self.file_path, &self.old_content, &self.new_content)
+    }
+
+    /// Scroll up by `n` lines.
+    pub fn scroll_up(&mut self, n: u16) {
+        self.scroll = self.scroll.saturating_sub(n);
+    }
+
+    /// Scroll down by `n` lines.
+    pub fn scroll_down(&mut self, n: u16) {
+        self.scroll = self.scroll.saturating_add(n);
+    }
+}
+
+/// Main TUI application state.
+pub struct App {
+    /// Current application mode.
+    pub mode: AppMode,
+    /// Theme color palette.
+    pub colors: ThemeColors,
+    /// Input widget state.
+    pub input: InputState,
+    /// Output / chat widget state.
+    pub output: OutputState,
+    /// Status bar state.
+    pub status: StatusState,
+    /// Active permission prompt, if any.
+    pub permission: Option<PermissionState>,
+    /// Settings panel state.
+    pub settings: SettingsState,
+    /// Model picker state, if active.
+    pub model_picker: Option<ModelPickerState>,
+    /// Theme picker state, if active.
+    pub theme_picker: Option<ThemePickerState>,
+    /// History search state, if active.
+    pub history_search: Option<HistorySearchState>,
+    /// Todo panel state (persists across open/close).
+    pub todo_panel: TodoPanelState,
+    /// Diff dialog state, if active.
+    pub diff_dialog: Option<DiffDialogState>,
+    /// Transcript overlay state, if active.
+    pub transcript: Option<crate::transcript::TranscriptState>,
+    /// Autocomplete popup state, if active.
+    pub autocomplete: Option<crate::autocomplete::AutocompleteState>,
+    /// The current theme (for saving on theme picker confirm).
+    pub current_theme: Theme,
+    /// Whether brief mode is enabled (affects output rendering).
+    pub brief_mode: bool,
+    /// Channel to send user messages to the agent.
+    user_tx: UserInputTx,
+    /// Channel to send permission responses.
+    permission_tx: PermissionTx,
+    /// Keybinding manager for resolving key events to actions.
+    keybindings: KeybindingManager,
+    /// Whether the application should quit.
+    should_quit: bool,
+    /// Session identifier for header display.
+    session_info: String,
+    /// Timestamp of last Ctrl+C press (for double-tap quit).
+    last_ctrl_c: Option<Instant>,
+}
+
+impl App {
+    /// Create a new application instance.
+    ///
+    /// - `theme` — visual theme to use.
+    /// - `vim_mode` — enable vim keybindings for the input area.
+    /// - `user_tx` — channel for sending submitted user text to the agent.
+    /// - `permission_tx` — channel for sending permission decisions.
+    pub fn new(
+        theme: Theme,
+        vim_mode: bool,
+        user_tx: UserInputTx,
+        permission_tx: PermissionTx,
+    ) -> Self {
+        let colors = theme.colors();
+        let mut input = InputState::new();
+        input.set_vim_mode(vim_mode);
+
+        let mut keybindings = KeybindingManager::with_defaults();
+        keybindings.load_custom_bindings();
+
+        Self {
+            mode: AppMode::Input,
+            colors,
+            input,
+            output: OutputState::new(),
+            status: StatusState::default(),
+            permission: None,
+            settings: SettingsState::default(),
+            model_picker: None,
+            theme_picker: None,
+            history_search: None,
+            todo_panel: TodoPanelState::default(),
+            diff_dialog: None,
+            transcript: None,
+            autocomplete: None,
+            current_theme: theme,
+            brief_mode: false,
+            user_tx,
+            permission_tx,
+            keybindings,
+            should_quit: false,
+            session_info: String::new(),
+            last_ctrl_c: None,
+        }
+    }
+
+    /// Install a panic hook that restores the terminal before printing the panic.
+    pub fn install_panic_hook() {
+        let original_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // Best-effort terminal restore.
+            let _ = disable_raw_mode();
+            let _ = execute!(
+                io::stdout(),
+                LeaveAlternateScreen,
+                DisableMouseCapture,
+                cursor::Show
+            );
+            original_hook(info);
+        }));
+    }
+
+    /// Set up the terminal for TUI rendering.
+    pub fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        let backend = CrosstermBackend::new(stdout);
+        let terminal = Terminal::new(backend)?;
+        Ok(terminal)
+    }
+
+    /// Restore the terminal to its original state.
+    pub fn teardown_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        disable_raw_mode()?;
+        execute!(
+            terminal.backend_mut(),
+            LeaveAlternateScreen,
+            DisableMouseCapture
+        )?;
+        terminal.show_cursor()?;
+        Ok(())
+    }
+
+    /// Open an external editor with the current input text.
+    ///
+    /// Tears down the terminal, spawns `$VISUAL` / `$EDITOR` / `vi`, then
+    /// re-sets up the terminal and returns the edited text.
+    fn open_external_editor(
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        current_text: &str,
+    ) -> Result<String> {
+        let editor = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_else(|_| "vi".to_string());
+
+        let tmp = tempfile::NamedTempFile::new()?;
+        std::fs::write(tmp.path(), current_text)?;
+
+        // Teardown terminal so the editor can use the real terminal.
+        Self::teardown_terminal(terminal)?;
+
+        let status = std::process::Command::new(&editor)
+            .arg(tmp.path())
+            .status()?;
+
+        // Re-setup terminal.
+        enable_raw_mode()?;
+        execute!(
+            terminal.backend_mut(),
+            EnterAlternateScreen,
+            EnableMouseCapture
+        )?;
+        terminal.clear()?;
+
+        if status.success() {
+            Ok(std::fs::read_to_string(tmp.path())?)
+        } else {
+            // Editor exited with non-zero; keep original text.
+            Ok(current_text.to_string())
+        }
+    }
+
+    /// Run the main event loop. This blocks until the user quits.
+    pub async fn run(
+        mut self,
+        mut terminal: Terminal<CrosstermBackend<io::Stdout>>,
+        agent_rx: mpsc::UnboundedReceiver<AgentEvent>,
+    ) -> Result<()> {
+        // Install panic hook for terminal restoration.
+        Self::install_panic_hook();
+
+        let mut events = spawn_event_reader(agent_rx);
+
+        // Initial draw.
+        terminal.draw(|f| self.draw(f))?;
+
+        while !self.should_quit {
+            if let Some(event) = events.recv().await {
+                self.handle_event(event, &mut terminal);
+                terminal.draw(|f| self.draw(f))?;
+            } else {
+                // All senders dropped — exit.
+                break;
+            }
+        }
+
+        Self::teardown_terminal(&mut terminal)?;
+        Ok(())
+    }
+
+    /// Dispatch a single event.
+    fn handle_event(
+        &mut self,
+        event: UiEvent,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    ) {
+        match event {
+            UiEvent::Key(key) => self.handle_key(key, terminal),
+            UiEvent::Mouse(_mouse) => {
+                // Future: scroll with mouse wheel, click to focus.
+            }
+            UiEvent::Resize(_w, _h) => {
+                // Terminal will re-layout on next draw.
+            }
+            UiEvent::Tick => {
+                // Always tick status to expire flash messages.
+                self.status.tick();
+                if self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution {
+                    self.output.tick_spinner();
+                    // Update terminal title with spinner.
+                    let spinner_char = crate::output::SPINNER_FRAMES
+                        .get(self.status.spinner_frame)
+                        .copied()
+                        .unwrap_or('\u{280B}');
+                    let _ = write!(io::stdout(), "\x1b]0;{} Claude Code\x07", spinner_char);
+                    let _ = io::stdout().flush();
+                } else {
+                    // Reset terminal title when not streaming.
+                    let _ = write!(io::stdout(), "\x1b]0;Claude Code\x07");
+                    let _ = io::stdout().flush();
+                }
+            }
+            UiEvent::Agent(agent_event) => self.handle_agent_event(agent_event),
+        }
+    }
+
+    /// Map the current [`AppMode`] to a [`KeybindingContext`].
+    fn keybinding_context(&self) -> KeybindingContext {
+        match self.mode {
+            AppMode::Input => KeybindingContext::Input,
+            AppMode::Streaming => KeybindingContext::Streaming,
+            AppMode::PermissionPrompt => KeybindingContext::PermissionPrompt,
+            AppMode::ToolExecution => KeybindingContext::Streaming, // reuse streaming scrolling
+            AppMode::Settings => KeybindingContext::Settings,
+            AppMode::ModelPicker => KeybindingContext::ModelPickerCtx,
+            AppMode::ThemePicker => KeybindingContext::ThemePicker,
+            AppMode::HistorySearch => KeybindingContext::HistorySearch,
+            AppMode::TodoPanel => KeybindingContext::TodoPanel,
+            AppMode::DiffDialog => KeybindingContext::DiffDialog,
+            AppMode::Transcript => KeybindingContext::Transcript,
+            AppMode::Autocomplete => KeybindingContext::Autocomplete,
+        }
+    }
+
+    /// Handle a key press by resolving it through the keybinding manager.
+    fn handle_key(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    ) {
+        let ctx = self.keybinding_context();
+
+        // Try to resolve via the keybinding manager first.
+        if let Some(action) = self.keybindings.resolve(ctx, &key) {
+            match action {
+                // ── Global actions ──────────────────────────────────
+                Action::Quit => {
+                    // Ctrl+C: interrupt streaming first, double-tap to quit.
+                    if self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution {
+                        // First Ctrl+C during streaming -> abort, return to input.
+                        self.output.finish_streaming();
+                        self.mode = AppMode::Input;
+                        self.status.mode = AppMode::Input;
+                        self.last_ctrl_c = None;
+                        self.status.set_flash("Streaming interrupted");
+                    } else if let Some(last) = self.last_ctrl_c {
+                        if last.elapsed() < Duration::from_secs(2) {
+                            // Second Ctrl+C within 2 seconds -> actually quit.
+                            self.should_quit = true;
+                        } else {
+                            // Expired, treat as first press.
+                            self.last_ctrl_c = Some(Instant::now());
+                            self.status.set_flash("Press Ctrl+C again to quit");
+                        }
+                    } else {
+                        self.last_ctrl_c = Some(Instant::now());
+                        self.status.set_flash("Press Ctrl+C again to quit");
+                    }
+                    return;
+                }
+                Action::Exit => {
+                    // Ctrl+D always quits immediately.
+                    self.should_quit = true;
+                    return;
+                }
+                Action::ScrollUp => {
+                    if self.mode == AppMode::DiffDialog {
+                        if let Some(ref mut diff) = self.diff_dialog {
+                            diff.scroll_up(3);
+                        }
+                    } else {
+                        self.output.scroll_up(10);
+                    }
+                    return;
+                }
+                Action::ScrollDown => {
+                    if self.mode == AppMode::DiffDialog {
+                        if let Some(ref mut diff) = self.diff_dialog {
+                            diff.scroll_down(3);
+                        }
+                    } else {
+                        self.output.scroll_down(10);
+                    }
+                    return;
+                }
+                Action::ScrollToTop => {
+                    self.output.scroll_offset = 0;
+                    self.output.auto_scroll = false;
+                    return;
+                }
+                Action::ScrollToBottom => {
+                    self.output.scroll_to_bottom();
+                    return;
+                }
+
+                // ── Input-mode actions ─────────────────────────────
+                Action::Submit if self.mode == AppMode::Input => {
+                    let text = self.input.text();
+                    if !text.trim().is_empty() {
+                        let text = self.input.submit();
+                        self.output.push(Message::User(text.clone()));
+                        self.mode = AppMode::Streaming;
+                        self.status.mode = AppMode::Streaming;
+                        let _ = self.user_tx.send(text);
+                    }
+                    return;
+                }
+                Action::NewLine if self.mode == AppMode::Input => {
+                    // Delegate shift+enter to input for newline insertion.
+                    self.input.handle_key(key);
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::Input => {
+                    // Delegate Esc to input (vim mode toggle).
+                    self.input.handle_key(key);
+                    return;
+                }
+                Action::ModelPicker if self.mode == AppMode::Input => {
+                    self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
+                    self.mode = AppMode::ModelPicker;
+                    self.status.mode = AppMode::ModelPicker;
+                    return;
+                }
+                Action::ExternalEditor if self.mode == AppMode::Input => {
+                    let current_text = self.input.text();
+                    match Self::open_external_editor(terminal, &current_text) {
+                        Ok(new_text) => {
+                            self.input.set_text_public(&new_text);
+                        }
+                        Err(e) => {
+                            self.output.push(Message::System(
+                                format!("External editor error: {e}"),
+                            ));
+                        }
+                    }
+                    return;
+                }
+
+                // ── Streaming actions ──────────────────────────────
+                Action::AbortStreaming if self.mode == AppMode::Streaming => {
+                    // TODO: send abort signal to agent layer
+                    return;
+                }
+
+                // ── Permission actions ─────────────────────────────
+                Action::AllowPermission if self.mode == AppMode::PermissionPrompt => {
+                    self.resolve_permission(PermissionResponse::AllowOnce);
+                    return;
+                }
+                Action::DenyPermission if self.mode == AppMode::PermissionPrompt => {
+                    self.resolve_permission(PermissionResponse::Deny);
+                    return;
+                }
+                Action::AllowAlways if self.mode == AppMode::PermissionPrompt => {
+                    self.resolve_permission(PermissionResponse::AllowAlways);
+                    return;
+                }
+                Action::DenyAlways if self.mode == AppMode::PermissionPrompt => {
+                    self.resolve_permission(PermissionResponse::DenyAlways);
+                    return;
+                }
+                Action::Submit if self.mode == AppMode::PermissionPrompt => {
+                    // Enter confirms the currently selected button.
+                    if let Some(ref perm) = self.permission {
+                        let response = match perm.selected {
+                            0 => PermissionResponse::AllowOnce,
+                            1 => PermissionResponse::AllowAlways,
+                            2 => PermissionResponse::Deny,
+                            _ => PermissionResponse::DenyAlways,
+                        };
+                        self.resolve_permission(response);
+                    }
+                    return;
+                }
+
+                // ── Settings actions ───────────────────────────────
+                Action::Cancel if self.mode == AppMode::Settings => {
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::SelectUp if self.mode == AppMode::Settings => {
+                    self.settings.select_up();
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::Settings => {
+                    self.settings.select_down();
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::Settings => {
+                    self.apply_settings_toggle();
+                    return;
+                }
+
+                // ── Model picker actions ───────────────────────────
+                Action::CloseOverlay if self.mode == AppMode::ModelPicker => {
+                    self.model_picker = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::SelectUp if self.mode == AppMode::ModelPicker => {
+                    if let Some(ref mut picker) = self.model_picker {
+                        picker.select_up();
+                    }
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::ModelPicker => {
+                    if let Some(ref mut picker) = self.model_picker {
+                        picker.select_down();
+                    }
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::ModelPicker => {
+                    if let Some(ref picker) = self.model_picker {
+                        self.status.model = picker.selected_model().to_string();
+                    }
+                    self.model_picker = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+
+                // ── Diff dialog actions ──────────────────────────
+                Action::AllowPermission if self.mode == AppMode::DiffDialog => {
+                    // y = accept
+                    if let Some(ref mut diff) = self.diff_dialog {
+                        diff.accepted = Some(true);
+                    }
+                    self.diff_dialog = None;
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    return;
+                }
+                Action::Submit if self.mode == AppMode::DiffDialog => {
+                    // Enter = accept
+                    if let Some(ref mut diff) = self.diff_dialog {
+                        diff.accepted = Some(true);
+                    }
+                    self.diff_dialog = None;
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    return;
+                }
+                Action::DenyPermission if self.mode == AppMode::DiffDialog => {
+                    // n = reject
+                    if let Some(ref mut diff) = self.diff_dialog {
+                        diff.accepted = Some(false);
+                    }
+                    self.diff_dialog = None;
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    return;
+                }
+                Action::CloseOverlay if self.mode == AppMode::DiffDialog => {
+                    // Esc = reject
+                    if let Some(ref mut diff) = self.diff_dialog {
+                        diff.accepted = Some(false);
+                    }
+                    self.diff_dialog = None;
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    return;
+                }
+                // ── Clipboard actions ──────────────────────────────
+                Action::CopyLastResponse => {
+                    // Find the last assistant message and copy it.
+                    let last_assistant = self
+                        .output
+                        .messages
+                        .iter()
+                        .rev()
+                        .find_map(|m| {
+                            if let Message::Assistant(text) = m {
+                                Some(text.clone())
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(text) = last_assistant {
+                        match crate::clipboard::copy_to_clipboard(&text) {
+                            Ok(()) => {
+                                self.output.push(Message::System(
+                                    "Copied last response to clipboard.".into(),
+                                ));
+                            }
+                            Err(e) => {
+                                self.output.push(Message::System(
+                                    format!("Clipboard error: {e}"),
+                                ));
+                            }
+                        }
+                    } else {
+                        self.output.push(Message::System(
+                            "No assistant response to copy.".into(),
+                        ));
+                    }
+                    return;
+                }
+                Action::Paste if self.mode == AppMode::Input => {
+                    // Try image first, then text.
+                    match crate::clipboard::read_clipboard_image() {
+                        Ok(Some(_image_bytes)) => {
+                            // Image found in clipboard — notify the user.
+                            // Full base64 image attachment support is a TODO.
+                            self.output.push(Message::System(
+                                "Image paste detected. Image attachments are not yet supported.".into(),
+                            ));
+                        }
+                        _ => {
+                            // No image — try text.
+                            match crate::clipboard::read_clipboard() {
+                                Ok(text) if !text.is_empty() => {
+                                    self.input.insert_str(&text);
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    self.output.push(Message::System(
+                                        format!("Clipboard error: {e}"),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                Action::PushToTalk => {
+                    self.output.push(Message::System(
+                        "Voice input not available in this build.".into(),
+                    ));
+                    return;
+                }
+
+                // ── Autocomplete actions ───────────────────────────
+                Action::SelectUp if self.mode == AppMode::Autocomplete => {
+                    if let Some(ref mut ac) = self.autocomplete {
+                        ac.select_up();
+                    }
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::Autocomplete => {
+                    if let Some(ref mut ac) = self.autocomplete {
+                        ac.select_down();
+                    }
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::Autocomplete => {
+                    if let Some(ref ac) = self.autocomplete {
+                        if let Some(cmd) = ac.selected_command() {
+                            let cmd = cmd.to_string();
+                            self.input.set_text_public(&cmd);
+                        }
+                    }
+                    self.autocomplete = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::Autocomplete => {
+                    self.autocomplete = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::CloseOverlay if self.mode == AppMode::Autocomplete => {
+                    self.autocomplete = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+
+                // ── Transcript actions ─────────────────────────────
+                Action::ToggleTranscript => {
+                    if self.mode == AppMode::Transcript {
+                        self.transcript = None;
+                        self.mode = AppMode::Input;
+                        self.status.mode = AppMode::Input;
+                    } else {
+                        self.transcript = Some(crate::transcript::TranscriptState::from_messages(&self.output.messages));
+                        self.mode = AppMode::Transcript;
+                        self.status.mode = AppMode::Transcript;
+                    }
+                    return;
+                }
+                Action::SelectUp if self.mode == AppMode::Transcript => {
+                    if let Some(ref mut ts) = self.transcript {
+                        ts.select_up();
+                    }
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::Transcript => {
+                    if let Some(ref mut ts) = self.transcript {
+                        ts.select_down();
+                    }
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::Transcript => {
+                    if let Some(ref mut ts) = self.transcript {
+                        ts.toggle_expand();
+                    }
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::Transcript => {
+                    if let Some(ref mut ts) = self.transcript {
+                        if ts.expanded {
+                            ts.toggle_expand();
+                        } else {
+                            self.transcript = None;
+                            self.mode = AppMode::Input;
+                            self.status.mode = AppMode::Input;
+                        }
+                    }
+                    return;
+                }
+                Action::CloseOverlay if self.mode == AppMode::Transcript => {
+                    self.transcript = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+
+                // ── Todo panel actions ─────────────────────────────
+                Action::ToggleTodos => {
+                    if self.mode == AppMode::TodoPanel {
+                        self.mode = AppMode::Input;
+                        self.status.mode = AppMode::Input;
+                    } else {
+                        self.mode = AppMode::TodoPanel;
+                        self.status.mode = AppMode::TodoPanel;
+                    }
+                    return;
+                }
+                Action::SelectUp if self.mode == AppMode::TodoPanel => {
+                    self.todo_panel.select_up();
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::TodoPanel => {
+                    self.todo_panel.select_down();
+                    return;
+                }
+                Action::AddTodo if self.mode == AppMode::TodoPanel => {
+                    self.todo_panel.start_add();
+                    return;
+                }
+                Action::DeleteTodo if self.mode == AppMode::TodoPanel => {
+                    self.todo_panel.delete_selected();
+                    return;
+                }
+                Action::ToggleStatus if self.mode == AppMode::TodoPanel => {
+                    self.todo_panel.toggle_status();
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::TodoPanel => {
+                    if self.todo_panel.editing {
+                        self.todo_panel.confirm_edit();
+                    } else {
+                        self.todo_panel.start_edit();
+                    }
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::TodoPanel => {
+                    if self.todo_panel.editing {
+                        self.todo_panel.cancel_edit();
+                    } else {
+                        self.mode = AppMode::Input;
+                        self.status.mode = AppMode::Input;
+                    }
+                    return;
+                }
+                Action::CloseOverlay if self.mode == AppMode::TodoPanel => {
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+
+                // ── Theme picker actions ───────────────────────────
+                Action::ThemePickerOpen if self.mode == AppMode::Input => {
+                    self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
+                    self.mode = AppMode::ThemePicker;
+                    self.status.mode = AppMode::ThemePicker;
+                    return;
+                }
+                Action::CloseOverlay if self.mode == AppMode::ThemePicker => {
+                    // Revert to original theme on cancel.
+                    if let Some(ref picker) = self.theme_picker {
+                        self.colors = picker.original_colors.clone();
+                    }
+                    self.theme_picker = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::ThemePicker => {
+                    if let Some(ref picker) = self.theme_picker {
+                        self.colors = picker.original_colors.clone();
+                    }
+                    self.theme_picker = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::SelectUp if self.mode == AppMode::ThemePicker => {
+                    if let Some(ref mut picker) = self.theme_picker {
+                        picker.select_up();
+                        // Live preview.
+                        let selected = picker.selected_theme();
+                        self.colors = selected.colors();
+                        self.current_theme = selected;
+                    }
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::ThemePicker => {
+                    if let Some(ref mut picker) = self.theme_picker {
+                        picker.select_down();
+                        // Live preview.
+                        let selected = picker.selected_theme();
+                        self.colors = selected.colors();
+                        self.current_theme = selected;
+                    }
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::ThemePicker => {
+                    // Commit the currently previewed theme.
+                    self.theme_picker = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+
+                // ── History search actions ─────────────────────────
+                Action::HistorySearchOpen if self.mode == AppMode::Input => {
+                    self.history_search = Some(HistorySearchState::new());
+                    self.mode = AppMode::HistorySearch;
+                    self.status.mode = AppMode::HistorySearch;
+                    return;
+                }
+                Action::SelectUp if self.mode == AppMode::HistorySearch => {
+                    if let Some(ref mut hs) = self.history_search {
+                        hs.select_up();
+                    }
+                    return;
+                }
+                Action::SelectDown if self.mode == AppMode::HistorySearch => {
+                    if let Some(ref mut hs) = self.history_search {
+                        hs.select_down();
+                    }
+                    return;
+                }
+                Action::SelectConfirm if self.mode == AppMode::HistorySearch => {
+                    if let Some(ref hs) = self.history_search {
+                        if let Some(idx) = hs.selected_history_index() {
+                            if let Some(text) = self.input.history_get(idx) {
+                                self.input.set_text_public(&text);
+                            }
+                        }
+                    }
+                    self.history_search = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::HistorySearch => {
+                    self.history_search = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+                Action::CloseOverlay if self.mode == AppMode::HistorySearch => {
+                    self.history_search = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    return;
+                }
+
+                // Actions not applicable in the current mode fall through.
+                _ => {}
+            }
+        }
+
+        // Handle arrow keys for diff dialog scrolling (not captured by keybinding manager).
+        if self.mode == AppMode::DiffDialog {
+            match key.code {
+                crossterm::event::KeyCode::Up => {
+                    if let Some(ref mut diff) = self.diff_dialog {
+                        diff.scroll_up(1);
+                    }
+                }
+                crossterm::event::KeyCode::Down => {
+                    if let Some(ref mut diff) = self.diff_dialog {
+                        diff.scroll_down(1);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // If no keybinding matched (or the action didn't apply), delegate to
+        // the input widget in Input mode for character typing.
+        match self.mode {
+            AppMode::Input => {
+                if let Some(text) = self.input.handle_key(key) {
+                    self.output.push(Message::User(text.clone()));
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    let _ = self.user_tx.send(text);
+                }
+                // Check if autocomplete should trigger.
+                let text = self.input.text();
+                if let Some(prefix) = crate::autocomplete::should_autocomplete(&text) {
+                    if self.autocomplete.is_none() {
+                        self.autocomplete = Some(crate::autocomplete::AutocompleteState::new(&prefix));
+                        self.mode = AppMode::Autocomplete;
+                        self.status.mode = AppMode::Autocomplete;
+                    } else if let Some(ref mut ac) = self.autocomplete {
+                        ac.update_filter(&prefix);
+                        if !ac.has_suggestions() {
+                            self.autocomplete = None;
+                            self.mode = AppMode::Input;
+                            self.status.mode = AppMode::Input;
+                        }
+                    }
+                } else if self.mode == AppMode::Autocomplete {
+                    self.autocomplete = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                }
+            }
+            AppMode::Autocomplete => {
+                if let Some(text) = self.input.handle_key(key) {
+                    // User submitted - close autocomplete and send.
+                    self.autocomplete = None;
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    self.output.push(Message::User(text.clone()));
+                    let _ = self.user_tx.send(text);
+                    return;
+                }
+                // Update filter based on current input.
+                let text = self.input.text();
+                if let Some(prefix) = crate::autocomplete::should_autocomplete(&text) {
+                    if let Some(ref mut ac) = self.autocomplete {
+                        ac.update_filter(&prefix);
+                        if !ac.has_suggestions() {
+                            self.autocomplete = None;
+                            self.mode = AppMode::Input;
+                            self.status.mode = AppMode::Input;
+                        }
+                    }
+                } else {
+                    self.autocomplete = None;
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                }
+            }
+            AppMode::HistorySearch => {
+                // Typing updates the search query.
+                use crossterm::event::{KeyCode, KeyModifiers};
+                match key.code {
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        if let Some(ref mut hs) = self.history_search {
+                            hs.query.push(c);
+                            let history = self.input.history_all();
+                            let query_lower = hs.query.to_lowercase();
+                            let matches: Vec<usize> = history
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, h)| h.to_lowercase().contains(&query_lower))
+                                .map(|(i, _)| i)
+                                .collect();
+                            hs.update_matches(matches);
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        if let Some(ref mut hs) = self.history_search {
+                            hs.query.pop();
+                            let history = self.input.history_all();
+                            let query_lower = hs.query.to_lowercase();
+                            let matches: Vec<usize> = history
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, h)| h.to_lowercase().contains(&query_lower))
+                                .map(|(i, _)| i)
+                                .collect();
+                            hs.update_matches(matches);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            AppMode::TodoPanel if self.todo_panel.editing => {
+                use crossterm::event::{KeyCode, KeyModifiers};
+                match key.code {
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        self.todo_panel.edit_buffer.push(c);
+                    }
+                    KeyCode::Backspace => {
+                        self.todo_panel.edit_buffer.pop();
+                    }
+                    _ => {}
+                }
+            }
+            AppMode::PermissionPrompt => {
+                // Navigation keys (Tab, Left, Right) for permission dialog.
+                if let Some(ref mut perm) = self.permission {
+                    if let Some(response) = perm.handle_key(key) {
+                        let tool_id = perm.tool_id.clone();
+                        let _ = self.permission_tx.send((tool_id, response));
+                        self.permission = None;
+                        self.mode = AppMode::ToolExecution;
+                        self.status.mode = AppMode::ToolExecution;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Toggle a settings entry and apply its side effect to app state.
+    fn apply_settings_toggle(&mut self) {
+        if let Some((label, value)) = self.settings.toggle_selected() {
+            match label.as_str() {
+                "Theme" => {
+                    let new_theme = match value.as_str() {
+                        "Dark" => Theme::Dark,
+                        "Light" => Theme::Light,
+                        "Dark (Daltonized)" => Theme::DarkDaltonized,
+                        "Light (Daltonized)" => Theme::LightDaltonized,
+                        "Dark ANSI" => Theme::DarkAnsi,
+                        "Light ANSI" => Theme::LightAnsi,
+                        "Auto" => Theme::Auto,
+                        _ => Theme::Dark,
+                    };
+                    self.current_theme = new_theme;
+                    self.colors = new_theme.colors();
+                }
+                "Vim Mode" => {
+                    let enabled = value == "On";
+                    self.input.set_vim_mode(enabled);
+                }
+                "Brief Mode" => {
+                    self.brief_mode = value == "On";
+                }
+                // Other toggles are noted in the settings entries but don't
+                // have app-state side effects beyond the toggle value itself.
+                _ => {}
+            }
+        }
+    }
+
+    /// Send a permission response and transition out of the permission prompt.
+    fn resolve_permission(&mut self, response: PermissionResponse) {
+        if let Some(ref perm) = self.permission {
+            let tool_id = perm.tool_id.clone();
+            let _ = self.permission_tx.send((tool_id, response));
+        }
+        self.permission = None;
+        self.mode = AppMode::ToolExecution;
+        self.status.mode = AppMode::ToolExecution;
+    }
+
+    /// Handle an event from the agent layer.
+    fn handle_agent_event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::AssistantText(text) => {
+                self.output.append_streaming(&text);
+            }
+            AgentEvent::AssistantDone => {
+                self.output.finish_streaming();
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            AgentEvent::ToolUse {
+                tool_id: _,
+                tool_name,
+                description,
+            } => {
+                self.output.push(Message::ToolUse {
+                    tool_name: tool_name.clone(),
+                    description: description.clone(),
+                });
+                // Also add a progress indicator.
+                self.output.push_tool_progress(tool_name, description);
+                self.mode = AppMode::ToolExecution;
+                self.status.mode = AppMode::ToolExecution;
+            }
+            AgentEvent::ToolResult {
+                tool_id: _,
+                output,
+                is_error,
+            } => {
+                self.output.push(Message::ToolResult {
+                    tool_name: String::new(),
+                    output,
+                    is_error,
+                });
+            }
+            AgentEvent::FileEditProposal {
+                file_path,
+                old_content,
+                new_content,
+            } => {
+                // Show a diff dialog before applying the edit.
+                self.diff_dialog = Some(DiffDialogState::new(
+                    file_path,
+                    old_content,
+                    new_content,
+                ));
+                self.mode = AppMode::DiffDialog;
+                self.status.mode = AppMode::DiffDialog;
+            }
+            AgentEvent::PermissionRequest {
+                tool_id,
+                tool_name,
+                description,
+                command,
+                file_path,
+            } => {
+                self.permission =
+                    Some(PermissionState::new(tool_id, tool_name, description, command, file_path));
+                self.mode = AppMode::PermissionPrompt;
+                self.status.mode = AppMode::PermissionPrompt;
+            }
+            AgentEvent::UsageUpdate {
+                input_tokens,
+                output_tokens,
+                cost_usd,
+            } => {
+                self.status.input_tokens = input_tokens;
+                self.status.output_tokens = output_tokens;
+                self.status.cost_usd = cost_usd;
+                // Update session info for header.
+                let total = input_tokens + output_tokens;
+                self.session_info = format!("{total} tokens | ${cost_usd:.4}");
+            }
+            AgentEvent::ModelInfo(model) => {
+                self.status.model = model;
+            }
+            AgentEvent::Error(msg) => {
+                self.output.push(Message::System(format!("Error: {msg}")));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+        }
+    }
+
+    /// Draw the full UI.
+    fn draw(&self, frame: &mut ratatui::Frame<'_>) {
+        let area = frame.area();
+        let layout = compute_layout(area, self.input.line_count() + 2); // +2 for border
+
+        // Header.
+        self.draw_header(frame, layout.header);
+
+        // Output area — show welcome screen if no messages yet.
+        if self.output.messages.is_empty() {
+            self.draw_welcome(frame, layout.output);
+        } else {
+            let output_widget = self.output.widget(&self.colors);
+            frame.render_widget(output_widget, layout.output);
+        }
+
+        // Separator line.
+        self.draw_separator(frame, layout.separator);
+
+        // Status bar.
+        let status_widget = self.status.widget(&self.colors);
+        frame.render_widget(status_widget, layout.status);
+
+        // Input area.
+        let input_widget = self.input.widget(&self.colors, self.mode == AppMode::Input);
+        frame.render_widget(input_widget, layout.input);
+
+        // Permission overlay (on top of everything).
+        if let Some(ref perm) = self.permission {
+            let perm_widget = perm.widget(&self.colors);
+            frame.render_widget(perm_widget, area);
+        }
+
+        // Settings overlay.
+        if self.mode == AppMode::Settings {
+            self.draw_settings_overlay(frame, area);
+        }
+
+        // Model picker overlay.
+        if let Some(ref picker) = self.model_picker {
+            self.draw_model_picker(frame, area, picker);
+        }
+
+        // Diff dialog overlay.
+        if let Some(ref diff) = self.diff_dialog {
+            self.draw_diff_dialog(frame, area, diff);
+        }
+
+        // Theme picker overlay.
+        if let Some(ref picker) = self.theme_picker {
+            self.draw_theme_picker(frame, area, picker);
+        }
+        // History search overlay.
+        if let Some(ref hs) = self.history_search {
+            self.draw_history_search(frame, area, hs);
+        }
+        // Todo panel overlay.
+        if self.mode == AppMode::TodoPanel {
+            self.draw_todo_panel(frame, area);
+        }
+        // Transcript overlay.
+        if self.mode == AppMode::Transcript {
+            if let Some(ref ts) = self.transcript {
+                let widget = ts.widget(&self.colors);
+                frame.render_widget(widget, area);
+            }
+        }
+        // Autocomplete popup (above input area).
+        if matches!(self.mode, AppMode::Autocomplete | AppMode::Input) {
+            if let Some(ref ac) = self.autocomplete {
+                if ac.has_suggestions() {
+                    let widget = ac.widget(&self.colors);
+                    frame.render_widget(widget, layout.input);
+                }
+            }
+        }
+    }
+
+    fn draw_header(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        let width = area.width as usize;
+
+        // JS format: ╭ Claude Code ─────── model ────── $X.XXXX ╮
+        let title = "Claude Code";
+        let model = &self.status.model;
+        let cost = format!("${:.4}", self.status.cost_usd);
+        let tokens = format!(
+            "\u{2191}{} \u{2193}{}",
+            self.status.input_tokens, self.status.output_tokens
+        );
+        let right_info = format!("{tokens}  {cost}");
+
+        // Build with box-drawing characters for the header line.
+        let left_part = format!("\u{256D} {title} ");
+        let right_part = format!(" {right_info} \u{256E}");
+        let center_part = format!(" {model} ");
+
+        let left_len = left_part.chars().count();
+        let center_len = center_part.chars().count();
+        let right_len = right_part.chars().count();
+
+        let total_fixed = left_len + center_len + right_len;
+        let fill = width.saturating_sub(total_fixed);
+        let left_fill = fill / 2;
+        let right_fill = fill.saturating_sub(left_fill);
+
+        let header_line = Line::from(vec![
+            Span::styled(
+                "\u{256D} ".to_string(),
+                Style::default().fg(self.colors.dim),
+            ),
+            Span::styled(
+                title.to_string(),
+                Style::default()
+                    .fg(self.colors.claude) // Claude brand color rgb(215,119,87)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {}", "\u{2500}".repeat(left_fill)),
+                Style::default().fg(self.colors.dim),
+            ),
+            Span::styled(
+                center_part,
+                Style::default().fg(self.colors.dim),
+            ),
+            Span::styled(
+                format!("{} ", "\u{2500}".repeat(right_fill)),
+                Style::default().fg(self.colors.dim),
+            ),
+            Span::styled(
+                right_info,
+                Style::default().fg(self.colors.dim),
+            ),
+            Span::styled(
+                " \u{256E}".to_string(),
+                Style::default().fg(self.colors.dim),
+            ),
+        ]);
+
+        // Fill header background.
+        for x in area.x..area.x + area.width {
+            if area.y < frame.area().height {
+                frame.buffer_mut()[(x, area.y)]
+                    .set_style(Style::default().bg(self.colors.header_bg));
+            }
+        }
+
+        frame.render_widget(header_line, area);
+    }
+
+    fn draw_separator(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        let sep_char = "\u{2500}"; // ─
+        let separator = Line::styled(
+            sep_char.repeat(area.width as usize),
+            Style::default().fg(self.colors.separator),
+        );
+        frame.render_widget(separator, area);
+    }
+
+    fn draw_welcome(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        let lines = vec![
+            Line::raw(String::new()),
+            Line::from(vec![
+                Span::styled(
+                    "  Welcome to Claude Code (Rust)".to_string(),
+                    Style::default()
+                        .fg(self.colors.claude)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::raw(String::new()),
+            Line::styled(
+                "  Type a message to get started, or try:".to_string(),
+                Style::default().fg(self.colors.fg),
+            ),
+            Line::from(vec![
+                Span::styled(
+                    "    /help".to_string(),
+                    Style::default()
+                        .fg(self.colors.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "       \u{2014} show available commands".to_string(),
+                    Style::default().fg(self.colors.dim),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    "    /compact".to_string(),
+                    Style::default()
+                        .fg(self.colors.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "    \u{2014} compress conversation history".to_string(),
+                    Style::default().fg(self.colors.dim),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    "    /commit".to_string(),
+                    Style::default()
+                        .fg(self.colors.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "     \u{2014} create a git commit".to_string(),
+                    Style::default().fg(self.colors.dim),
+                ),
+            ]),
+            Line::raw(String::new()),
+            Line::styled(
+                "  Ctrl+C to interrupt \u{2022} Ctrl+D to exit".to_string(),
+                Style::default().fg(self.colors.dim),
+            ),
+        ];
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false });
+        frame.render_widget(paragraph, area);
+    }
+
+    fn draw_settings_overlay(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        let popup_width = 50u16.min(area.width.saturating_sub(4));
+        let popup_height = (self.settings.entries.len() as u16 + 4)
+            .min(area.height.saturating_sub(4));
+
+        let popup = centered_rect(area, popup_width, popup_height);
+
+        Clear.render(popup, frame.buffer_mut());
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.colors.border_focused))
+            .title(" Settings ")
+            .title_alignment(Alignment::Center);
+
+        let inner = block.inner(popup);
+        block.render(popup, frame.buffer_mut());
+
+        let mut lines: Vec<Line<'_>> = Vec::new();
+        for (i, entry) in self.settings.entries.iter().enumerate() {
+            let is_selected = i == self.settings.selected;
+            let marker = if is_selected { "> " } else { "  " };
+            let style = if is_selected {
+                Style::default()
+                    .fg(self.colors.selection_fg)
+                    .bg(self.colors.selection_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(self.colors.fg)
+            };
+
+            let value_style = if entry.is_toggle && entry.value == "On" {
+                Style::default().fg(self.colors.success)
+            } else if entry.is_toggle {
+                Style::default().fg(self.colors.dim)
+            } else {
+                Style::default().fg(self.colors.accent)
+            };
+
+            lines.push(Line::from(vec![
+                Span::styled(marker.to_string(), style),
+                Span::styled(format!("{:<20}", entry.label), style),
+                Span::styled(entry.value.clone(), value_style),
+            ]));
+        }
+
+        lines.push(Line::raw(String::new()));
+        lines.push(Line::styled(
+            "  Enter: toggle/edit  Esc: close".to_string(),
+            Style::default().fg(self.colors.dim),
+        ));
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false });
+        paragraph.render(inner, frame.buffer_mut());
+    }
+
+    fn draw_model_picker(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        area: Rect,
+        picker: &ModelPickerState,
+    ) {
+        let popup_width = 50u16.min(area.width.saturating_sub(4));
+        let popup_height = (picker.models.len() as u16 + 4)
+            .min(area.height.saturating_sub(4));
+
+        let popup = centered_rect(area, popup_width, popup_height);
+
+        Clear.render(popup, frame.buffer_mut());
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.colors.border_focused))
+            .title(" Model Picker ")
+            .title_alignment(Alignment::Center);
+
+        let inner = block.inner(popup);
+        block.render(popup, frame.buffer_mut());
+
+        let mut lines: Vec<Line<'_>> = Vec::new();
+        for (i, model) in picker.models.iter().enumerate() {
+            let is_selected = i == picker.selected;
+            let is_current = model == &picker.current;
+
+            let marker = if is_selected { "> " } else { "  " };
+            let suffix = if is_current { " (current)" } else { "" };
+
+            let style = if is_selected {
+                Style::default()
+                    .fg(self.colors.selection_fg)
+                    .bg(self.colors.selection_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else if is_current {
+                Style::default()
+                    .fg(self.colors.accent)
+                    .add_modifier(Modifier::ITALIC)
+            } else {
+                Style::default().fg(self.colors.fg)
+            };
+
+            lines.push(Line::from(vec![
+                Span::styled(marker.to_string(), style),
+                Span::styled(format!("{model}{suffix}"), style),
+            ]));
+        }
+
+        lines.push(Line::raw(String::new()));
+        lines.push(Line::styled(
+            "  Enter: select  Esc: cancel".to_string(),
+            Style::default().fg(self.colors.dim),
+        ));
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false });
+        paragraph.render(inner, frame.buffer_mut());
+    }
+
+    fn draw_diff_dialog(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        area: Rect,
+        diff_state: &DiffDialogState,
+    ) {
+        // Use most of the screen for the diff.
+        let popup_width = area.width.saturating_sub(4).max(40);
+        let popup_height = area.height.saturating_sub(4).max(10);
+        let popup = centered_rect(area, popup_width, popup_height);
+
+        Clear.render(popup, frame.buffer_mut());
+
+        let title = format!(" Diff: {} ", diff_state.file_path);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.colors.border_focused))
+            .title(title)
+            .title_alignment(Alignment::Center);
+
+        let inner = block.inner(popup);
+        block.render(popup, frame.buffer_mut());
+
+        // Build diff lines using the existing FileDiff widget's logic.
+        let file_diff = diff_state.file_diff();
+        let diff_widget = file_diff.widget(&self.colors);
+        let diff_lines = diff_widget.build_lines();
+
+        // Reserve space for the footer help line.
+        let content_height = inner.height.saturating_sub(2);
+        let content_area = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: content_height,
+        };
+
+        let paragraph = Paragraph::new(diff_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((diff_state.scroll, 0));
+        paragraph.render(content_area, frame.buffer_mut());
+
+        // Help line at the bottom.
+        let help_y = inner.y + content_height + 1;
+        if help_y < inner.y + inner.height {
+            let help_area = Rect {
+                x: inner.x,
+                y: help_y,
+                width: inner.width,
+                height: 1,
+            };
+            let help = Line::from(vec![
+                Span::styled(
+                    "  y/Enter",
+                    Style::default()
+                        .fg(self.colors.success)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(": accept  ", Style::default().fg(self.colors.dim)),
+                Span::styled(
+                    "n/Esc",
+                    Style::default()
+                        .fg(self.colors.error)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(": reject  ", Style::default().fg(self.colors.dim)),
+                Span::styled(
+                    "\u{2191}\u{2193}",
+                    Style::default().fg(self.colors.accent),
+                ),
+                Span::styled(": scroll", Style::default().fg(self.colors.dim)),
+            ]);
+            frame.render_widget(help, help_area);
+        }
+    }
+
+    fn draw_theme_picker(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        area: Rect,
+        picker: &ThemePickerState,
+    ) {
+        let popup_width = 50u16.min(area.width.saturating_sub(4));
+        let popup_height = (picker.themes.len() as u16 + 5)
+            .min(area.height.saturating_sub(4));
+        let popup = centered_rect(area, popup_width, popup_height);
+        Clear.render(popup, frame.buffer_mut());
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.colors.border_focused))
+            .title(" Theme Picker ")
+            .title_alignment(Alignment::Center);
+
+        let inner = block.inner(popup);
+        block.render(popup, frame.buffer_mut());
+
+        let mut lines: Vec<Line<'_>> = Vec::new();
+        for (i, theme) in picker.themes.iter().enumerate() {
+            let is_selected = i == picker.selected;
+            let marker = if is_selected { "> " } else { "  " };
+            let name = ThemePickerState::theme_name(theme);
+            let style = if is_selected {
+                Style::default()
+                    .fg(self.colors.selection_fg)
+                    .bg(self.colors.selection_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(self.colors.fg)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker.to_string(), style),
+                Span::styled(name.to_string(), style),
+            ]));
+        }
+        lines.push(Line::raw(String::new()));
+        lines.push(Line::styled(
+            "  Enter: apply  Esc: cancel  ↑↓: preview".to_string(),
+            Style::default().fg(self.colors.dim),
+        ));
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false });
+        paragraph.render(inner, frame.buffer_mut());
+    }
+
+    fn draw_history_search(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        area: Rect,
+        hs: &HistorySearchState,
+    ) {
+        let popup_width = 70u16.min(area.width.saturating_sub(4));
+        let popup_height = 14u16.min(area.height.saturating_sub(4));
+        let popup = centered_rect(area, popup_width, popup_height);
+        Clear.render(popup, frame.buffer_mut());
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.colors.border_focused))
+            .title(" History Search (Ctrl+R) ")
+            .title_alignment(Alignment::Center);
+
+        let inner = block.inner(popup);
+        block.render(popup, frame.buffer_mut());
+
+        let mut lines: Vec<Line<'_>> = Vec::new();
+
+        // Search input line.
+        lines.push(Line::from(vec![
+            Span::styled("Search: ", Style::default().fg(self.colors.dim)),
+            Span::styled(hs.query.clone(), Style::default().fg(self.colors.fg).add_modifier(Modifier::BOLD)),
+            Span::styled("\u{2588}", Style::default().fg(self.colors.accent)),
+        ]));
+        lines.push(Line::raw(String::new()));
+
+        // Results.
+        if hs.matches.is_empty() && !hs.query.is_empty() {
+            lines.push(Line::styled("  No matches", Style::default().fg(self.colors.dim)));
+        } else {
+            for (display_idx, &hist_idx) in hs.matches.iter().enumerate().take(8) {
+                let is_selected = display_idx == hs.selected;
+                let marker = if is_selected { "> " } else { "  " };
+                let text = self.input.history_get(hist_idx).unwrap_or_default();
+                let preview: String = text.chars().take(60).collect();
+                let style = if is_selected {
+                    Style::default().fg(self.colors.selection_fg).bg(self.colors.selection_bg)
+                } else {
+                    Style::default().fg(self.colors.fg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(marker.to_string(), style),
+                    Span::styled(preview, style),
+                ]));
+            }
+        }
+
+        lines.push(Line::raw(String::new()));
+        lines.push(Line::styled(
+            "  Enter: select  Esc: cancel  \u{2191}\u{2193}: navigate",
+            Style::default().fg(self.colors.dim),
+        ));
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false });
+        paragraph.render(inner, frame.buffer_mut());
+    }
+
+    fn draw_todo_panel(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        let popup_width = 60u16.min(area.width.saturating_sub(4));
+        let popup_height = ((self.todo_panel.todos.len() as u16 + 6).max(10))
+            .min(area.height.saturating_sub(4));
+        let popup = centered_rect(area, popup_width, popup_height);
+        Clear.render(popup, frame.buffer_mut());
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(self.colors.border_focused))
+            .title(" Tasks ")
+            .title_alignment(Alignment::Center);
+
+        let inner = block.inner(popup);
+        block.render(popup, frame.buffer_mut());
+
+        let mut lines: Vec<Line<'_>> = Vec::new();
+
+        if self.todo_panel.todos.is_empty() && !self.todo_panel.editing {
+            lines.push(Line::styled(
+                "  No tasks. Press 'a' to add one.",
+                Style::default().fg(self.colors.dim),
+            ));
+        } else {
+            for (i, todo) in self.todo_panel.todos.iter().enumerate() {
+                let is_selected = i == self.todo_panel.selected && !self.todo_panel.editing;
+                let marker = if is_selected { "> " } else { "  " };
+                let symbol = todo.status.symbol();
+                let status_style = match todo.status {
+                    TodoStatus::Completed => Style::default().fg(self.colors.success),
+                    TodoStatus::InProgress => Style::default().fg(self.colors.accent),
+                    TodoStatus::Pending => Style::default().fg(self.colors.dim),
+                };
+                let text_style = if is_selected {
+                    Style::default().fg(self.colors.selection_fg).bg(self.colors.selection_bg)
+                } else if todo.status == TodoStatus::Completed {
+                    Style::default().fg(self.colors.dim)
+                } else {
+                    Style::default().fg(self.colors.fg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(marker.to_string(), text_style),
+                    Span::styled(format!("{symbol} "), status_style),
+                    Span::styled(todo.content.clone(), text_style),
+                ]));
+            }
+        }
+
+        // Edit/add buffer.
+        if self.todo_panel.editing {
+            lines.push(Line::raw(String::new()));
+            lines.push(Line::from(vec![
+                Span::styled("  Edit: ", Style::default().fg(self.colors.dim)),
+                Span::styled(self.todo_panel.edit_buffer.clone(), Style::default().fg(self.colors.fg).add_modifier(Modifier::BOLD)),
+                Span::styled("\u{2588}", Style::default().fg(self.colors.accent)),
+            ]));
+        }
+
+        lines.push(Line::raw(String::new()));
+        if self.todo_panel.editing {
+            lines.push(Line::styled(
+                "  Enter: confirm  Esc: cancel",
+                Style::default().fg(self.colors.dim),
+            ));
+        } else {
+            lines.push(Line::styled(
+                "  a: add  d: delete  Space: cycle status  Enter: edit  Esc: close",
+                Style::default().fg(self.colors.dim),
+            ));
+        }
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false });
+        paragraph.render(inner, frame.buffer_mut());
+    }
+}
+
+/// Compute a centered rect within `area` of the given dimensions.
+fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
+    let vertical = Layout::vertical([Constraint::Length(height)])
+        .flex(Flex::Center)
+        .split(area);
+
+    let horizontal = Layout::horizontal([Constraint::Length(width)])
+        .flex(Flex::Center)
+        .split(vertical[0]);
+
+    horizontal[0]
+}

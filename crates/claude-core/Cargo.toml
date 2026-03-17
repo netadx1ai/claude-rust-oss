@@ -1,0 +1,24 @@
+[package]
+name = "claude-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+claude-config = { workspace = true }
+claude-api = { workspace = true }
+claude-tools = { workspace = true }
+claude-permissions = { workspace = true }
+claude-prompt = { workspace = true }
+claude-skills = { workspace = true }
+claude-mcp = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+futures = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }

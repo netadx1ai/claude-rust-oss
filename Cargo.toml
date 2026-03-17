@@ -1,0 +1,89 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/claude-cli",
+    "crates/claude-core",
+    "crates/claude-api",
+    "crates/claude-tools",
+    "crates/claude-permissions",
+    "crates/claude-prompt",
+    "crates/claude-config",
+    "crates/claude-mcp",
+    "crates/claude-tui",
+    "crates/claude-skills",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+async-trait = "0.1"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+
+# HTTP / API
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+reqwest-eventsource = "0.6"
+eventsource-stream = "0.2"
+tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# TUI
+ratatui = "0.29"
+crossterm = "0.28"
+tui-textarea = "0.7"
+
+# File system
+glob = "0.3"
+ignore = "0.4"
+notify = "7"
+tempfile = "3"
+
+# Regex / search
+regex = "1"
+
+# Error handling
+anyhow = "1"
+thiserror = "2"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Misc
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+base64 = "0.22"
+sha2 = "0.10"
+which = "7"
+shell-escape = "0.1"
+strip-ansi-escapes = "0.2"
+similar = "2"
+pulldown-cmark = "0.12"
+arboard = "3"
+syntect = "5"
+
+# Internal crates
+claude-core = { path = "crates/claude-core" }
+claude-api = { path = "crates/claude-api" }
+claude-tools = { path = "crates/claude-tools" }
+claude-permissions = { path = "crates/claude-permissions" }
+claude-prompt = { path = "crates/claude-prompt" }
+claude-config = { path = "crates/claude-config" }
+claude-mcp = { path = "crates/claude-mcp" }
+claude-tui = { path = "crates/claude-tui" }
+claude-skills = { path = "crates/claude-skills" }

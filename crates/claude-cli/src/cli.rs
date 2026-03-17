@@ -1,0 +1,333 @@
+//! CLI argument parsing and top-level dispatch.
+//!
+//! Uses `clap` derive to mirror every flag and subcommand from Claude Code.
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Context as _, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use tracing_subscriber::EnvFilter;
+
+use crate::commands;
+use crate::print_mode;
+use crate::repl;
+
+// ---------------------------------------------------------------------------
+// Output format
+// ---------------------------------------------------------------------------
+
+/// Output format for non-interactive (--print) mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Plain text (default).
+    Text,
+    /// A single JSON object after completion.
+    Json,
+    /// Newline-delimited JSON objects streamed as they arrive.
+    StreamJson,
+}
+
+// ---------------------------------------------------------------------------
+// Permission mode (CLI-level enum, maps to claude_permissions::PermissionMode)
+// ---------------------------------------------------------------------------
+
+/// Permission mode controlling tool approval behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliPermissionMode {
+    Default,
+    Plan,
+    Auto,
+    AcceptEdits,
+    DontAsk,
+}
+
+impl CliPermissionMode {
+    /// Convert to the permissions-crate enum.
+    pub fn to_permission_mode(self) -> claude_permissions::PermissionMode {
+        match self {
+            Self::Default => claude_permissions::PermissionMode::Default,
+            Self::Plan => claude_permissions::PermissionMode::Plan,
+            Self::Auto => claude_permissions::PermissionMode::Auto,
+            Self::AcceptEdits => claude_permissions::PermissionMode::AcceptEdits,
+            Self::DontAsk => claude_permissions::PermissionMode::DontAsk,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subcommands
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Manage MCP servers (list, add, remove).
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+    /// View or modify configuration settings.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Check for updates to Claude Code.
+    Update,
+    /// Print version information.
+    Version,
+}
+
+/// Sub-actions for `claude mcp`.
+#[derive(Debug, Subcommand)]
+pub enum McpAction {
+    /// List configured MCP servers.
+    List,
+    /// Add a new MCP server.
+    Add {
+        /// Server name.
+        name: String,
+        /// Command to launch the server (stdio transport).
+        #[arg(long)]
+        command: Option<String>,
+        /// URL for SSE transport.
+        #[arg(long)]
+        url: Option<String>,
+        /// Additional environment variables (KEY=VALUE).
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        env_vars: Vec<String>,
+        /// Scope: user or project.
+        #[arg(long, default_value = "user")]
+        scope: String,
+    },
+    /// Remove an MCP server.
+    Remove {
+        /// Server name to remove.
+        name: String,
+    },
+    /// Run Claude Code as an MCP server.
+    Serve,
+}
+
+/// Sub-actions for `claude config`.
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Display the current (merged) configuration.
+    Show,
+    /// Get a single setting value.
+    Get {
+        /// The setting key (dot-separated path, e.g. `theme`).
+        key: String,
+    },
+    /// Set a single setting value.
+    Set {
+        /// The setting key.
+        key: String,
+        /// The value to set (parsed as JSON if possible, otherwise string).
+        value: String,
+    },
+    /// List all settings files and their tiers.
+    ListFiles,
+}
+
+// ---------------------------------------------------------------------------
+// Top-level CLI struct
+// ---------------------------------------------------------------------------
+
+/// Claude Code (Rust) — an agentic coding assistant powered by Claude.
+#[derive(Parser, Debug)]
+#[command(
+    name = "clauderust",
+    version,
+    about = "Claude Code (Rust) — an agentic coding assistant",
+    long_about = None
+)]
+pub struct Cli {
+    /// Initial prompt to send (starts a conversation immediately).
+    pub prompt: Option<String>,
+
+    /// Model to use for the conversation.
+    #[arg(short = 'm', long = "model", env = "CC_MODEL")]
+    pub model: Option<String>,
+
+    /// Run in non-interactive (print) mode: send a single prompt and print the
+    /// response to stdout, then exit.
+    #[arg(short = 'p', long = "print")]
+    pub print: bool,
+
+    /// Resume an existing session by ID.
+    #[arg(long = "resume", value_name = "SESSION_ID")]
+    pub resume: Option<String>,
+
+    /// Continue the most recent session.
+    #[arg(long = "continue", alias = "c")]
+    pub continue_session: bool,
+
+    /// Override the system prompt entirely.
+    #[arg(long = "system-prompt", value_name = "TEXT")]
+    pub system_prompt: Option<String>,
+
+    /// Read the system prompt from a file.
+    #[arg(long = "system-prompt-file", value_name = "PATH")]
+    pub system_prompt_file: Option<PathBuf>,
+
+    /// Append additional text after the generated system prompt.
+    #[arg(long = "append-system-prompt", value_name = "TEXT")]
+    pub append_system_prompt: Option<String>,
+
+    /// Fork an existing session (creates a new session ID, inherits messages).
+    #[arg(long = "fork", value_name = "SESSION_ID")]
+    pub fork: Option<String>,
+
+    /// Create a remote session.
+    #[arg(long = "remote")]
+    pub remote: bool,
+
+    /// Join a remote session by ID.
+    #[arg(long = "teleport", value_name = "SESSION_ID")]
+    pub teleport: Option<String>,
+
+    /// Run in tmux mode.
+    #[arg(long = "tmux")]
+    pub tmux: bool,
+
+    /// Permission mode for tool execution.
+    #[arg(long = "permission-mode", value_name = "MODE")]
+    pub permission_mode: Option<CliPermissionMode>,
+
+    /// Skip all permission checks (dangerous!). Requires
+    /// `CLAUDE_BYPASS_PERMISSIONS=1`.
+    #[arg(long = "dangerously-skip-permissions")]
+    pub dangerously_skip_permissions: bool,
+
+    /// Enable verbose / debug logging.
+    #[arg(short = 'v', long = "verbose")]
+    pub verbose: bool,
+
+    /// Maximum number of agent turns before stopping (print mode).
+    #[arg(long = "max-turns", value_name = "N")]
+    pub max_turns: Option<u32>,
+
+    /// Output format for non-interactive mode.
+    #[arg(long = "output-format", value_name = "FORMAT", default_value = "text")]
+    pub output_format: OutputFormat,
+
+    /// Subcommand (mcp, config, update, version).
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+// ---------------------------------------------------------------------------
+// Entrypoint
+// ---------------------------------------------------------------------------
+
+/// Main entrypoint: parse CLI args, initialise logging, and dispatch.
+pub async fn run() -> Result<()> {
+    let cli = Cli::parse();
+
+    // ── Logging ────────────────────────────────────────────────
+    init_tracing(cli.verbose);
+
+    tracing::debug!(?cli, "parsed CLI arguments");
+
+    // ── Subcommands ────────────────────────────────────────────
+    if let Some(cmd) = &cli.command {
+        return dispatch_subcommand(cmd).await;
+    }
+
+    // ── Not-yet-implemented flags ────────────────────────────────
+    if cli.remote {
+        bail!("--remote is not yet implemented");
+    }
+    if cli.teleport.is_some() {
+        bail!("--teleport is not yet implemented");
+    }
+    if cli.tmux {
+        bail!("--tmux is not yet implemented");
+    }
+
+    // ── Resolve system prompt from --system-prompt-file ──────────
+    // If --system-prompt-file is given but --system-prompt is not,
+    // read the file contents and use as the system prompt.
+    let cli = resolve_system_prompt_file(cli)?;
+
+    // ── Resolve permission mode ────────────────────────────────
+    let permission_mode = resolve_permission_mode(&cli);
+    tracing::info!(%permission_mode, "effective permission mode");
+
+    // ── Print mode vs interactive REPL ─────────────────────────
+    if cli.print {
+        print_mode::run(&cli, permission_mode).await
+    } else {
+        repl::run(&cli, permission_mode).await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Initialise the `tracing-subscriber` with an env filter.
+fn init_tracing(verbose: bool) {
+    let default_level = if verbose { "debug" } else { "warn" };
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(default_level));
+
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .compact()
+        .init();
+}
+
+/// Resolve the effective [`PermissionMode`] from CLI flags.
+fn resolve_permission_mode(cli: &Cli) -> claude_permissions::PermissionMode {
+    if cli.dangerously_skip_permissions {
+        if std::env::var("CLAUDE_BYPASS_PERMISSIONS").as_deref() == Ok("1") {
+            return claude_permissions::PermissionMode::BypassPermissions;
+        }
+        tracing::warn!(
+            "--dangerously-skip-permissions requires CLAUDE_BYPASS_PERMISSIONS=1; ignoring"
+        );
+    }
+
+    if let Some(mode) = cli.permission_mode {
+        return mode.to_permission_mode();
+    }
+
+    claude_permissions::PermissionMode::Default
+}
+
+/// Dispatch a subcommand.
+async fn dispatch_subcommand(cmd: &Command) -> Result<()> {
+    match cmd {
+        Command::Mcp { action } => commands::mcp::run(action).await,
+        Command::Config { action } => commands::config::run(action).await,
+        Command::Update => commands::update::run().await,
+        Command::Version => {
+            let version = env!("CARGO_PKG_VERSION");
+            let model = claude_config::models::default_model();
+            // BUILD_DATE is set via build.rs or falls back to "unknown".
+            let build_date = option_env!("BUILD_DATE").unwrap_or("unknown");
+            println!("claude {version} (claude-cli)");
+            println!("build date: {build_date}");
+            println!("default model: {model}");
+            Ok(())
+        }
+    }
+}
+
+/// If `--system-prompt-file` is specified and `--system-prompt` is not,
+/// read the file and set it as the system prompt.
+fn resolve_system_prompt_file(mut cli: Cli) -> Result<Cli> {
+    if cli.system_prompt.is_none() {
+        if let Some(ref path) = cli.system_prompt_file {
+            let contents = std::fs::read_to_string(path).with_context(|| {
+                format!(
+                    "failed to read system prompt file: {}",
+                    path.display()
+                )
+            })?;
+            cli.system_prompt = Some(contents);
+        }
+    }
+    Ok(cli)
+}

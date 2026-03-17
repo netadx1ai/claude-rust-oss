@@ -1,0 +1,265 @@
+//! Conversation state management — message history with tree structure.
+
+use chrono::{DateTime, Utc};
+use claude_api::types::{ContentBlock, Message, Role};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// A message in the conversation with additional metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    /// Unique identifier for this message node.
+    pub uuid: String,
+    /// Parent message UUID (None for root messages).
+    pub parent_uuid: Option<String>,
+    /// The underlying API message.
+    pub message: Message,
+    /// When this message was added.
+    pub timestamp: DateTime<Utc>,
+    /// Whether this message is synthetic (injected by the system).
+    pub is_synthetic: bool,
+}
+
+impl ConversationMessage {
+    /// Create a new conversation message wrapping an API message.
+    pub fn new(message: Message, parent_uuid: Option<String>) -> Self {
+        Self {
+            uuid: Uuid::new_v4().to_string(),
+            parent_uuid,
+            message,
+            timestamp: Utc::now(),
+            is_synthetic: false,
+        }
+    }
+
+    /// Create a synthetic system-injected message.
+    pub fn synthetic(message: Message, parent_uuid: Option<String>) -> Self {
+        let mut msg = Self::new(message, parent_uuid);
+        msg.is_synthetic = true;
+        msg
+    }
+}
+
+/// The full conversation state.
+#[derive(Debug, Clone, Default)]
+pub struct Conversation {
+    /// All messages in chronological order for the current branch.
+    messages: Vec<ConversationMessage>,
+    /// The session ID for this conversation.
+    session_id: String,
+}
+
+impl Conversation {
+    /// Create a new empty conversation.
+    pub fn new(session_id: String) -> Self {
+        Self {
+            messages: Vec::new(),
+            session_id,
+        }
+    }
+
+    /// Get the session ID.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Append a user message and return its UUID.
+    pub fn push_user(&mut self, text: impl Into<String>) -> String {
+        let parent = self.messages.last().map(|m| m.uuid.clone());
+        let msg = ConversationMessage::new(Message::user(text), parent);
+        let uuid = msg.uuid.clone();
+        self.messages.push(msg);
+        uuid
+    }
+
+    /// Append an assistant message (typically from the API response).
+    pub fn push_assistant(&mut self, message: Message) -> String {
+        let parent = self.messages.last().map(|m| m.uuid.clone());
+        let msg = ConversationMessage::new(message, parent);
+        let uuid = msg.uuid.clone();
+        self.messages.push(msg);
+        uuid
+    }
+
+    /// Append a user message containing tool results.
+    pub fn push_tool_results(&mut self, content: Vec<ContentBlock>) -> String {
+        let parent = self.messages.last().map(|m| m.uuid.clone());
+        let message = Message {
+            role: Role::User,
+            content,
+            model: None,
+            stop_reason: None,
+            id: None,
+            usage: None,
+        };
+        let msg = ConversationMessage::new(message, parent);
+        let uuid = msg.uuid.clone();
+        self.messages.push(msg);
+        uuid
+    }
+
+    /// Append a synthetic message (system reminder, resume prompt, etc.).
+    pub fn push_synthetic(&mut self, message: Message) -> String {
+        let parent = self.messages.last().map(|m| m.uuid.clone());
+        let msg = ConversationMessage::synthetic(message, parent);
+        let uuid = msg.uuid.clone();
+        self.messages.push(msg);
+        uuid
+    }
+
+    /// Get all messages in order.
+    pub fn messages(&self) -> &[ConversationMessage] {
+        &self.messages
+    }
+
+    /// Get only the API messages (for sending to the API).
+    pub fn api_messages(&self) -> Vec<&Message> {
+        self.messages.iter().map(|m| &m.message).collect()
+    }
+
+    /// Get the total number of messages.
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// Whether the conversation is empty.
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    /// Get the last message UUID.
+    pub fn last_uuid(&self) -> Option<&str> {
+        self.messages.last().map(|m| m.uuid.as_str())
+    }
+
+    /// Fork the conversation at a given message UUID, creating a new branch.
+    ///
+    /// Returns a new `Conversation` containing messages up to and including the
+    /// specified UUID.
+    pub fn fork_at(&self, uuid: &str) -> Option<Conversation> {
+        let idx = self.messages.iter().position(|m| m.uuid == uuid)?;
+        let mut forked = Conversation::new(format!("{}-fork-{}", self.session_id, Uuid::new_v4()));
+        forked.messages = self.messages[..=idx].to_vec();
+        Some(forked)
+    }
+
+    /// Resume a conversation by appending to the current state.
+    pub fn resume_from(messages: Vec<ConversationMessage>, session_id: String) -> Self {
+        Self {
+            messages,
+            session_id,
+        }
+    }
+
+    /// Replace the message list (used after compaction).
+    pub fn replace_messages(&mut self, messages: Vec<ConversationMessage>) {
+        self.messages = messages;
+    }
+
+    /// Estimate the total token count (rough heuristic: ~4 chars per token).
+    pub fn estimated_tokens(&self) -> u64 {
+        let total_chars: u64 = self
+            .messages
+            .iter()
+            .map(|m| {
+                serde_json::to_string(&m.message)
+                    .map(|s| s.len() as u64)
+                    .unwrap_or(0)
+            })
+            .sum();
+        total_chars / 4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_user_and_assistant_roundtrip() {
+        let mut conv = Conversation::new("test-session".to_string());
+        assert!(conv.is_empty());
+
+        let uuid1 = conv.push_user("Hello");
+        assert!(!uuid1.is_empty());
+        assert_eq!(conv.len(), 1);
+
+        let uuid2 = conv.push_assistant(Message::assistant("Hi there!"));
+        assert!(!uuid2.is_empty());
+        assert_eq!(conv.len(), 2);
+
+        // Check api_messages returns both in order.
+        let msgs = conv.api_messages();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, Role::User);
+        assert_eq!(msgs[1].role, Role::Assistant);
+    }
+
+    #[test]
+    fn api_messages_preserves_content() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_user("What is Rust?");
+        conv.push_assistant(Message::assistant("Rust is a systems programming language."));
+
+        let msgs = conv.api_messages();
+        // Check user message text.
+        match &msgs[0].content[0] {
+            ContentBlock::Text(t) => assert_eq!(t.text, "What is Rust?"),
+            _ => panic!("expected text block"),
+        }
+        // Check assistant message text.
+        match &msgs[1].content[0] {
+            ContentBlock::Text(t) => assert_eq!(t.text, "Rust is a systems programming language."),
+            _ => panic!("expected text block"),
+        }
+    }
+
+    #[test]
+    fn push_synthetic_marks_as_synthetic() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_synthetic(Message::user("system injected"));
+        assert!(conv.messages()[0].is_synthetic);
+    }
+
+    #[test]
+    fn parent_uuid_chain() {
+        let mut conv = Conversation::new("test".to_string());
+        let u1 = conv.push_user("First");
+        let u2 = conv.push_assistant(Message::assistant("Second"));
+        let u3 = conv.push_user("Third");
+
+        assert!(conv.messages()[0].parent_uuid.is_none());
+        assert_eq!(conv.messages()[1].parent_uuid.as_deref(), Some(u1.as_str()));
+        assert_eq!(conv.messages()[2].parent_uuid.as_deref(), Some(u2.as_str()));
+        assert_eq!(conv.last_uuid(), Some(u3.as_str()));
+    }
+
+    #[test]
+    fn estimated_tokens_is_nonzero_for_nonempty_conversation() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_user("Hello, world! This is a test message with some content.");
+        let tokens = conv.estimated_tokens();
+        assert!(
+            tokens > 0,
+            "estimated tokens should be > 0 for non-empty conversation"
+        );
+    }
+
+    #[test]
+    fn fork_at_creates_partial_conversation() {
+        let mut conv = Conversation::new("test".to_string());
+        let u1 = conv.push_user("First");
+        conv.push_assistant(Message::assistant("Second"));
+        conv.push_user("Third");
+
+        let forked = conv.fork_at(&u1).expect("fork should succeed");
+        assert_eq!(forked.len(), 1);
+        assert_eq!(forked.api_messages()[0].role, Role::User);
+    }
+
+    #[test]
+    fn fork_at_nonexistent_returns_none() {
+        let conv = Conversation::new("test".to_string());
+        assert!(conv.fork_at("nonexistent").is_none());
+    }
+}

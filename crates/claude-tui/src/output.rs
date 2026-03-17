@@ -1,0 +1,1100 @@
+//! Scrollable output / chat display widget.
+//!
+//! Renders the conversation as a vertical list of messages with basic
+//! markdown formatting for assistant text and tool-specific rendering for
+//! different tool types (Bash, Read/Edit/Write, Glob/Grep, Agent, etc.).
+
+use pulldown_cmark::{CodeBlockKind, Event as MdEvent, Options, Parser, Tag, TagEnd};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget, Widget, Wrap},
+};
+use std::sync::OnceLock;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::ThemeSet;
+use syntect::parsing::SyntaxSet;
+use syntect::util::LinesWithEndings;
+
+use crate::theme::ThemeColors;
+
+fn syntax_set() -> &'static SyntaxSet {
+    static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
+}
+
+fn theme_set() -> &'static ThemeSet {
+    static THEME_SET: OnceLock<ThemeSet> = OnceLock::new();
+    THEME_SET.get_or_init(ThemeSet::load_defaults)
+}
+
+/// Convert a syntect foreground color to a ratatui `Color`.
+fn syntect_color_to_ratatui(c: syntect::highlighting::Color) -> Color {
+    Color::Rgb(c.r, c.g, c.b)
+}
+
+/// Wrap text in an OSC 8 hyperlink escape sequence.
+fn osc8_hyperlink(url: &str, text: &str) -> String {
+    format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", url, text)
+}
+
+/// Check whether the current terminal is known to support OSC 8 hyperlinks.
+fn terminal_supports_osc8() -> bool {
+    static SUPPORTS: OnceLock<bool> = OnceLock::new();
+    *SUPPORTS.get_or_init(|| {
+        let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+        // Known OSC 8 capable terminals
+        matches!(
+            term_program.as_str(),
+            "iterm.app" | "wezterm" | "ghostty" | "hyper" | "mintty" | "contour"
+        ) || std::env::var("TERM").unwrap_or_default().contains("kitty")
+    })
+}
+
+/// Render a hyperlink. If the terminal supports OSC 8, emit proper hyperlink
+/// escape sequences via `Span::raw()`. Otherwise, fall back to `text (url)`.
+fn render_hyperlink_spans(text: &str, url: &str, colors: &ThemeColors) -> Vec<Span<'static>> {
+    if !url.is_empty() && terminal_supports_osc8() {
+        // Emit an OSC 8 hyperlink using Span::raw so the escape codes pass through.
+        vec![Span::raw(osc8_hyperlink(url, text))]
+    } else {
+        let mut spans = vec![Span::styled(
+            text.to_string(),
+            Style::default()
+                .fg(colors.link)
+                .add_modifier(Modifier::UNDERLINED),
+        )];
+        // If URL differs from text, append it in dim.
+        if !url.is_empty() && url != text {
+            spans.push(Span::styled(
+                format!(" ({url})"),
+                Style::default().fg(colors.dim),
+            ));
+        }
+        spans
+    }
+}
+
+/// Spinner frames for animated progress indicator during tool execution.
+pub const SPINNER_FRAMES: &[char] = &[
+    '\u{280B}', // ⠋
+    '\u{2819}', // ⠙
+    '\u{2839}', // ⠹
+    '\u{2838}', // ⠸
+    '\u{283C}', // ⠼
+    '\u{2834}', // ⠴
+    '\u{2826}', // ⠦
+    '\u{2827}', // ⠧
+    '\u{2807}', // ⠇
+    '\u{280F}', // ⠏
+];
+
+/// Known tool types for specialized rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolKind {
+    Bash,
+    Read,
+    Edit,
+    Write,
+    Glob,
+    Grep,
+    Agent,
+    /// Any tool not specifically recognized.
+    Other,
+}
+
+impl ToolKind {
+    /// Classify a tool by name.
+    pub fn from_name(name: &str) -> Self {
+        match name.to_lowercase().as_str() {
+            "bash" | "shell" | "execute" | "run" => ToolKind::Bash,
+            "read" | "readfile" | "read_file" | "cat" => ToolKind::Read,
+            "edit" | "editfile" | "edit_file" | "sed" | "replace" => ToolKind::Edit,
+            "write" | "writefile" | "write_file" | "create" => ToolKind::Write,
+            "glob" | "find" | "ls" | "list_files" => ToolKind::Glob,
+            "grep" | "search" | "rg" | "ripgrep" => ToolKind::Grep,
+            "agent" | "subagent" | "sub_agent" | "dispatch" => ToolKind::Agent,
+            _ => ToolKind::Other,
+        }
+    }
+}
+
+/// Maximum lines to show for tool output before truncating.
+const TOOL_OUTPUT_MAX_LINES: usize = 20;
+
+/// A single message in the conversation.
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// User-submitted prompt.
+    User(String),
+    /// Assistant text (may arrive incrementally).
+    Assistant(String),
+    /// A thinking block (collapsible).
+    Thinking {
+        text: String,
+        collapsed: bool,
+    },
+    /// A tool invocation header.
+    ToolUse {
+        tool_name: String,
+        description: String,
+    },
+    /// A tool result.
+    ToolResult {
+        tool_name: String,
+        output: String,
+        is_error: bool,
+    },
+    /// An informational / system message.
+    System(String),
+    /// A tool currently executing (renders spinner).
+    ToolProgress {
+        tool_name: String,
+        description: String,
+        spinner_frame: usize,
+    },
+}
+
+/// State for the scrollable output area.
+#[derive(Debug)]
+pub struct OutputState {
+    /// All messages in order.
+    pub messages: Vec<Message>,
+    /// Vertical scroll offset (in lines).
+    pub scroll_offset: u16,
+    /// Whether auto-scroll to bottom is active.
+    pub auto_scroll: bool,
+    /// Currently streaming assistant text buffer (appended to last
+    /// Assistant message).
+    streaming_buf: String,
+    /// Current spinner frame for in-progress tools.
+    spinner_frame: usize,
+}
+
+impl Default for OutputState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OutputState {
+    pub fn new() -> Self {
+        Self {
+            messages: Vec::new(),
+            scroll_offset: 0,
+            auto_scroll: true,
+            streaming_buf: String::new(),
+            spinner_frame: 0,
+        }
+    }
+
+    /// Advance spinner animation by one tick.
+    pub fn tick_spinner(&mut self) {
+        self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
+        // Update any in-progress tool messages.
+        for msg in &mut self.messages {
+            if let Message::ToolProgress { spinner_frame, .. } = msg {
+                *spinner_frame = self.spinner_frame;
+            }
+        }
+    }
+
+    /// Append a complete message.
+    pub fn push(&mut self, msg: Message) {
+        // If the last message was a ToolProgress for the same tool, replace it.
+        if let Message::ToolResult { tool_name: ref name, .. } = msg {
+            if let Some(Message::ToolProgress { tool_name: prog_name, .. }) = self.messages.last() {
+                if prog_name == name || name.is_empty() {
+                    self.messages.pop();
+                }
+            }
+        }
+        self.messages.push(msg);
+        if self.auto_scroll {
+            self.scroll_offset = u16::MAX; // will be clamped in render
+        }
+    }
+
+    /// Push a thinking block message.
+    pub fn push_thinking(&mut self, text: String) {
+        self.messages.push(Message::Thinking {
+            text,
+            collapsed: true,
+        });
+        if self.auto_scroll {
+            self.scroll_offset = u16::MAX;
+        }
+    }
+
+    /// Toggle collapsed state of a thinking message at the given index.
+    pub fn toggle_thinking(&mut self, index: usize) {
+        if let Some(Message::Thinking { collapsed, .. }) = self.messages.get_mut(index) {
+            *collapsed = !*collapsed;
+        }
+    }
+
+    /// Push a tool-in-progress message (will show spinner).
+    pub fn push_tool_progress(&mut self, tool_name: String, description: String) {
+        self.messages.push(Message::ToolProgress {
+            tool_name,
+            description,
+            spinner_frame: self.spinner_frame,
+        });
+        if self.auto_scroll {
+            self.scroll_offset = u16::MAX;
+        }
+    }
+
+    /// Append streaming text to the current assistant message.
+    pub fn append_streaming(&mut self, text: &str) {
+        self.streaming_buf.push_str(text);
+        // Update or create the assistant message.
+        if let Some(Message::Assistant(s)) = self.messages.last_mut() {
+            s.push_str(text);
+        } else {
+            self.messages
+                .push(Message::Assistant(self.streaming_buf.clone()));
+        }
+        if self.auto_scroll {
+            self.scroll_offset = u16::MAX;
+        }
+    }
+
+    /// Mark the current streaming turn as complete.
+    pub fn finish_streaming(&mut self) {
+        self.streaming_buf.clear();
+    }
+
+    /// Scroll up by `n` lines.
+    pub fn scroll_up(&mut self, n: u16) {
+        self.auto_scroll = false;
+        self.scroll_offset = self.scroll_offset.saturating_sub(n);
+    }
+
+    /// Scroll down by `n` lines.
+    pub fn scroll_down(&mut self, n: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_add(n);
+        // auto_scroll re-enabled when we reach the bottom (checked in render).
+    }
+
+    /// Jump to the bottom and re-enable auto-scroll.
+    pub fn scroll_to_bottom(&mut self) {
+        self.auto_scroll = true;
+        self.scroll_offset = u16::MAX;
+    }
+
+    /// Build the widget for rendering.
+    pub fn widget<'a>(&'a self, colors: &ThemeColors) -> OutputWidget<'a> {
+        OutputWidget {
+            state: self,
+            colors: colors.clone(),
+        }
+    }
+}
+
+/// Ratatui widget that renders the output area.
+pub struct OutputWidget<'a> {
+    state: &'a OutputState,
+    colors: ThemeColors,
+}
+
+impl OutputWidget<'_> {
+    /// Convert all messages into styled ratatui [`Line`]s.
+    fn build_lines(&self) -> Vec<Line<'static>> {
+        let mut lines: Vec<Line<'static>> = Vec::new();
+
+        for msg in &self.state.messages {
+            match msg {
+                Message::User(text) => {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "> ".to_string(),
+                            Style::default()
+                                .fg(self.colors.user_msg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            text.clone(),
+                            Style::default().fg(self.colors.user_msg),
+                        ),
+                    ]));
+                    lines.push(Line::raw(String::new()));
+                }
+                Message::Assistant(text) => {
+                    let rendered = render_markdown(text, &self.colors);
+                    lines.extend(rendered);
+                    lines.push(Line::raw(String::new()));
+                }
+                Message::Thinking { text, collapsed } => {
+                    if *collapsed {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                "\u{25B6} ".to_string(), // ▶
+                                Style::default().fg(self.colors.dim),
+                            ),
+                            Span::styled(
+                                "Thinking...".to_string(),
+                                Style::default()
+                                    .fg(self.colors.dim)
+                                    .add_modifier(Modifier::ITALIC),
+                            ),
+                        ]));
+                    } else {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                "\u{25BC} ".to_string(), // ▼
+                                Style::default().fg(self.colors.dim),
+                            ),
+                            Span::styled(
+                                "Thinking".to_string(),
+                                Style::default()
+                                    .fg(self.colors.dim)
+                                    .add_modifier(Modifier::ITALIC),
+                            ),
+                        ]));
+                        for line in text.lines() {
+                            lines.push(Line::styled(
+                                format!("  {line}"),
+                                Style::default()
+                                    .fg(self.colors.dim)
+                                    .add_modifier(Modifier::ITALIC),
+                            ));
+                        }
+                    }
+                    lines.push(Line::raw(String::new()));
+                }
+                Message::ToolUse {
+                    tool_name,
+                    description,
+                } => {
+                    let kind = ToolKind::from_name(tool_name);
+                    self.render_tool_use(&mut lines, tool_name, description, &kind);
+                }
+                Message::ToolResult {
+                    tool_name,
+                    output,
+                    is_error,
+                } => {
+                    let kind = ToolKind::from_name(tool_name);
+                    self.render_tool_result(&mut lines, tool_name, output, *is_error, &kind);
+                }
+                Message::System(text) => {
+                    lines.push(Line::styled(
+                        text.clone(),
+                        Style::default()
+                            .fg(self.colors.dim)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                    lines.push(Line::raw(String::new()));
+                }
+                Message::ToolProgress {
+                    tool_name,
+                    description,
+                    spinner_frame,
+                } => {
+                    let spinner_char = SPINNER_FRAMES
+                        .get(*spinner_frame)
+                        .copied()
+                        .unwrap_or(SPINNER_FRAMES[0]);
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("{spinner_char} "),
+                            Style::default().fg(self.colors.spinner),
+                        ),
+                        Span::styled(
+                            format!("[{tool_name}]"),
+                            Style::default()
+                                .fg(self.colors.tool_name)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  {description}"),
+                            Style::default().fg(self.colors.dim),
+                        ),
+                    ]));
+                }
+            }
+        }
+
+        lines
+    }
+
+    /// Render a tool-use header with bordered box.
+    fn render_tool_use(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        tool_name: &str,
+        description: &str,
+        kind: &ToolKind,
+    ) {
+        let border_color = match kind {
+            ToolKind::Bash => self.colors.bash_border,
+            _ => self.colors.permission,
+        };
+
+        // All tools get a bordered box
+        let tl = "\u{250C}"; // ┌
+        let tr = "\u{2510}"; // ┐
+        let bl = "\u{2514}"; // └
+        let br = "\u{2518}"; // ┘
+        let h = "\u{2500}";  // ─
+        let v = "\u{2502}";  // │
+
+        let label = format!(" {tool_name} ");
+        let content_line = match kind {
+            ToolKind::Bash => format!("$ {description}"),
+            ToolKind::Read => format!("Reading: {description}"),
+            ToolKind::Edit => format!("Editing: {description}"),
+            ToolKind::Write => format!("Writing: {description}"),
+            ToolKind::Glob => format!("Searching: {description}"),
+            ToolKind::Grep => format!("Searching: {description}"),
+            ToolKind::Agent => format!("Agent: {description}"),
+            ToolKind::Other => description.to_string(),
+        };
+
+        let inner_width = content_line.len().max(label.len()) + 2;
+        let top_fill = inner_width.saturating_sub(label.len()).max(1);
+        let total_top = 1 + label.len() + top_fill; // after tl
+        let bottom_fill = total_top;
+
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{tl}{}{label}{}{tr}", h, h.repeat(top_fill)),
+                Style::default().fg(border_color),
+            ),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{v} "),
+                Style::default().fg(border_color),
+            ),
+            Span::styled(
+                content_line.clone(),
+                Style::default()
+                    .fg(self.colors.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{}", " ".repeat(inner_width.saturating_sub(content_line.len()))),
+                Style::default(),
+            ),
+            Span::styled(
+                format!("{v}"),
+                Style::default().fg(border_color),
+            ),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{bl}{}{br}", h.repeat(bottom_fill + 1)),
+                Style::default().fg(border_color),
+            ),
+        ]));
+    }
+
+    /// Render a tool result with tool-specific formatting.
+    fn render_tool_result(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        tool_name: &str,
+        output: &str,
+        is_error: bool,
+        kind: &ToolKind,
+    ) {
+        if is_error {
+            // Error results: red border + text
+            lines.push(Line::styled(
+                format!("\u{2502} Error from {tool_name}:"),
+                Style::default()
+                    .fg(self.colors.error)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            for line in output.lines() {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "\u{2502} ".to_string(),
+                        Style::default().fg(self.colors.error),
+                    ),
+                    Span::styled(
+                        line.to_string(),
+                        Style::default().fg(self.colors.error),
+                    ),
+                ]));
+            }
+            lines.push(Line::raw(String::new()));
+            return;
+        }
+
+        match kind {
+            ToolKind::Bash => {
+                // Stdout/stderr in dim, indented — truncated
+                let all_lines: Vec<&str> = output.lines().collect();
+                let total = all_lines.len();
+                for line in all_lines.iter().take(TOOL_OUTPUT_MAX_LINES) {
+                    lines.push(Line::styled(
+                        format!("  {line}"),
+                        Style::default().fg(self.colors.dim),
+                    ));
+                }
+                if total > TOOL_OUTPUT_MAX_LINES {
+                    lines.push(Line::styled(
+                        format!("  [showing {TOOL_OUTPUT_MAX_LINES} of {total} lines \u{2014} scroll down for more]"),
+                        Style::default()
+                            .fg(self.colors.dim)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                }
+                lines.push(Line::raw(String::new()));
+            }
+            ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
+                // Content preview with code-block-like styling
+                let preview_lines: Vec<&str> = output.lines().take(20).collect();
+                for (i, line) in preview_lines.iter().enumerate() {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("{:>4} ", i + 1),
+                            Style::default().fg(self.colors.dim),
+                        ),
+                        Span::styled(
+                            line.to_string(),
+                            Style::default().fg(self.colors.code_fg).bg(self.colors.code_bg),
+                        ),
+                    ]));
+                }
+                let total = output.lines().count();
+                if total > 20 {
+                    lines.push(Line::styled(
+                        format!("  ... ({} more lines)", total - 20),
+                        Style::default().fg(self.colors.dim),
+                    ));
+                }
+                lines.push(Line::raw(String::new()));
+            }
+            ToolKind::Glob | ToolKind::Grep => {
+                // File list with match counts
+                let result_lines: Vec<&str> = output.lines().collect();
+                let count = result_lines.len();
+                for line in result_lines.iter().take(30) {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "  \u{2022} ".to_string(),
+                            Style::default().fg(self.colors.dim),
+                        ),
+                        Span::styled(
+                            line.to_string(),
+                            Style::default().fg(self.colors.accent),
+                        ),
+                    ]));
+                }
+                if count > 30 {
+                    lines.push(Line::styled(
+                        format!("  ... and {} more", count - 30),
+                        Style::default().fg(self.colors.dim),
+                    ));
+                }
+                lines.push(Line::styled(
+                    format!("  ({count} result{})", if count == 1 { "" } else { "s" }),
+                    Style::default()
+                        .fg(self.colors.dim)
+                        .add_modifier(Modifier::ITALIC),
+                ));
+                lines.push(Line::raw(String::new()));
+            }
+            ToolKind::Agent => {
+                // Sub-agent output with indentation — truncated
+                let all_lines: Vec<&str> = output.lines().collect();
+                let total = all_lines.len();
+                for line in all_lines.iter().take(TOOL_OUTPUT_MAX_LINES) {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "  \u{2502} ".to_string(),
+                            Style::default().fg(self.colors.claude),
+                        ),
+                        Span::styled(
+                            line.to_string(),
+                            Style::default().fg(self.colors.assistant_msg),
+                        ),
+                    ]));
+                }
+                if total > TOOL_OUTPUT_MAX_LINES {
+                    lines.push(Line::styled(
+                        format!("  [showing {TOOL_OUTPUT_MAX_LINES} of {total} lines \u{2014} scroll down for more]"),
+                        Style::default()
+                            .fg(self.colors.dim)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                }
+                lines.push(Line::raw(String::new()));
+            }
+            ToolKind::Other => {
+                // Generic tool result — truncated
+                let all_lines: Vec<&str> = output.lines().collect();
+                let total = all_lines.len();
+                for line in all_lines.iter().take(TOOL_OUTPUT_MAX_LINES) {
+                    lines.push(Line::styled(
+                        format!("  {line}"),
+                        Style::default().fg(self.colors.dim),
+                    ));
+                }
+                if total > TOOL_OUTPUT_MAX_LINES {
+                    lines.push(Line::styled(
+                        format!("  [showing {TOOL_OUTPUT_MAX_LINES} of {total} lines \u{2014} scroll down for more]"),
+                        Style::default()
+                            .fg(self.colors.dim)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                }
+                lines.push(Line::raw(String::new()));
+            }
+        }
+    }
+}
+
+impl Widget for OutputWidget<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let block = Block::default()
+            .borders(Borders::NONE);
+
+        let inner = block.inner(area);
+        block.render(area, buf);
+
+        let lines = self.build_lines();
+        let total_lines = lines.len() as u16;
+
+        // Clamp scroll offset.
+        let max_scroll = total_lines.saturating_sub(inner.height);
+        let scroll = self.state.scroll_offset.min(max_scroll);
+
+        let paragraph = Paragraph::new(lines)
+            .style(Style::default().fg(self.colors.fg))
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0));
+
+        paragraph.render(inner, buf);
+
+        // Render scrollbar if content overflows.
+        if total_lines > inner.height {
+            let mut scrollbar_state = ScrollbarState::new(total_lines as usize)
+                .position(scroll as usize)
+                .viewport_content_length(inner.height as usize);
+
+            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None);
+
+            scrollbar.render(inner, buf, &mut scrollbar_state);
+        }
+    }
+}
+
+// ── Markdown rendering ─────────────────────────────────────────────────
+
+/// Markdown-to-styled-lines conversion.
+///
+/// Handles: headings, bold, italic, code blocks, inline code, lists (ordered
+/// and unordered), links, blockquotes, and horizontal rules.
+fn render_markdown(text: &str, colors: &ThemeColors) -> Vec<Line<'static>> {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    let parser = Parser::new_ext(text, options);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut current_spans: Vec<Span<'static>> = Vec::new();
+    let mut in_code_block = false;
+    let mut code_block_lang: String = String::new();
+    let mut bold = false;
+    let mut italic = false;
+    let mut in_heading = false;
+    let mut in_blockquote = false;
+    let mut in_link = false;
+    let mut link_url: String = String::new();
+    let mut link_text: String = String::new();
+    let mut ordered_item_index: Option<u64> = None;
+
+    // ── Table state ──────────────────────────────────────────────────
+    let mut _in_table = false;
+    let mut in_table_head = false;
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut current_cell: String = String::new();
+    let mut in_table_cell = false;
+
+    for event in parser {
+        match event {
+            // ── Code blocks (with syntax highlighting) ───────────
+            MdEvent::Start(Tag::CodeBlock(kind)) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                in_code_block = true;
+                code_block_lang = match kind {
+                    CodeBlockKind::Fenced(lang) => lang.to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                let label = if code_block_lang.is_empty() {
+                    "```".to_string()
+                } else {
+                    format!("```{}", code_block_lang)
+                };
+                lines.push(Line::styled(label, Style::default().fg(colors.dim)));
+            }
+            MdEvent::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                code_block_lang.clear();
+                lines.push(Line::styled(
+                    "```".to_string(),
+                    Style::default().fg(colors.dim),
+                ));
+            }
+
+            // ── Headings ───────────────────────────────────────────
+            MdEvent::Start(Tag::Heading { level, .. }) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                in_heading = true;
+                let prefix = "#".repeat(level as usize);
+                current_spans.push(Span::styled(
+                    format!("{prefix} "),
+                    Style::default()
+                        .fg(colors.header)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            MdEvent::End(TagEnd::Heading(_)) => {
+                in_heading = false;
+                lines.push(Line::from(std::mem::take(&mut current_spans)));
+            }
+
+            // ── Inline formatting ──────────────────────────────────
+            MdEvent::Start(Tag::Strong) => bold = true,
+            MdEvent::End(TagEnd::Strong) => bold = false,
+            MdEvent::Start(Tag::Emphasis) => italic = true,
+            MdEvent::End(TagEnd::Emphasis) => italic = false,
+
+            // ── Lists ──────────────────────────────────────────────
+            MdEvent::Start(Tag::List(first_number)) => {
+                ordered_item_index = first_number;
+            }
+            MdEvent::End(TagEnd::List(_)) => {
+                ordered_item_index = None;
+            }
+            MdEvent::Start(Tag::Item) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                if let Some(idx) = ordered_item_index {
+                    current_spans.push(Span::styled(
+                        format!("  {idx}. "),
+                        Style::default().fg(colors.dim),
+                    ));
+                    ordered_item_index = Some(idx + 1);
+                } else {
+                    current_spans.push(Span::styled(
+                        "  - ".to_string(),
+                        Style::default().fg(colors.dim),
+                    ));
+                }
+            }
+
+            // ── Links (with hyperlink rendering) ─────────────────
+            MdEvent::Start(Tag::Link { dest_url, .. }) => {
+                in_link = true;
+                link_url = dest_url.to_string();
+                link_text.clear();
+            }
+            MdEvent::End(TagEnd::Link) => {
+                in_link = false;
+                let spans = render_hyperlink_spans(&link_text, &link_url, colors);
+                current_spans.extend(spans);
+                link_url.clear();
+                link_text.clear();
+            }
+
+            // ── Tables ───────────────────────────────────────────
+            MdEvent::Start(Tag::Table(_alignments)) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                _in_table = true;
+                table_rows.clear();
+            }
+            MdEvent::End(TagEnd::Table) => {
+                // Render the collected table.
+                render_table(&table_rows, &mut lines, colors);
+                _in_table = false;
+                table_rows.clear();
+            }
+            MdEvent::Start(Tag::TableHead) => {
+                in_table_head = true;
+                current_row.clear();
+            }
+            MdEvent::End(TagEnd::TableHead) => {
+                in_table_head = false;
+                // Insert header row as the first row (index 0).
+                table_rows.insert(0, std::mem::take(&mut current_row));
+            }
+            MdEvent::Start(Tag::TableRow) => {
+                current_row.clear();
+            }
+            MdEvent::End(TagEnd::TableRow) => {
+                if !in_table_head {
+                    table_rows.push(std::mem::take(&mut current_row));
+                }
+            }
+            MdEvent::Start(Tag::TableCell) => {
+                in_table_cell = true;
+                current_cell.clear();
+            }
+            MdEvent::End(TagEnd::TableCell) => {
+                in_table_cell = false;
+                current_row.push(std::mem::take(&mut current_cell));
+            }
+
+            // ── Blockquotes ────────────────────────────────────────
+            MdEvent::Start(Tag::BlockQuote(_)) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                in_blockquote = true;
+            }
+            MdEvent::End(TagEnd::BlockQuote(_)) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                in_blockquote = false;
+            }
+
+            // ── Paragraphs ────────────────────────────────────────
+            MdEvent::Start(Tag::Paragraph) => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                if in_blockquote {
+                    current_spans.push(Span::styled(
+                        "> ".to_string(),
+                        Style::default()
+                            .fg(colors.dim)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+            MdEvent::End(TagEnd::Paragraph) => {
+                lines.push(Line::from(std::mem::take(&mut current_spans)));
+                lines.push(Line::raw(String::new()));
+            }
+
+            // ── Horizontal rule ────────────────────────────────────
+            MdEvent::Rule => {
+                if !current_spans.is_empty() {
+                    lines.push(Line::from(std::mem::take(&mut current_spans)));
+                }
+                lines.push(Line::styled(
+                    "\u{2500}".repeat(40),
+                    Style::default().fg(colors.dim),
+                ));
+                lines.push(Line::raw(String::new()));
+            }
+
+            // ── Text content ───────────────────────────────────────
+            MdEvent::Text(text) => {
+                // Table cell text accumulation.
+                if in_table_cell {
+                    current_cell.push_str(&text);
+                    continue;
+                }
+
+                if in_code_block {
+                    // Attempt syntax highlighting.
+                    let ss = syntax_set();
+                    let ts = theme_set();
+                    let syntax = if !code_block_lang.is_empty() {
+                        ss.find_syntax_by_token(&code_block_lang)
+                    } else {
+                        None
+                    };
+
+                    if let Some(syntax) = syntax {
+                        let theme = &ts.themes["base16-ocean.dark"];
+                        let mut highlighter = HighlightLines::new(syntax, theme);
+                        for line_text in LinesWithEndings::from(&text) {
+                            let mut spans: Vec<Span<'static>> = Vec::new();
+                            spans.push(Span::styled(
+                                "  ".to_string(),
+                                Style::default().bg(colors.code_bg),
+                            ));
+                            match highlighter.highlight_line(line_text, ss) {
+                                Ok(ranges) => {
+                                    for (style, fragment) in ranges {
+                                        let fg =
+                                            syntect_color_to_ratatui(style.foreground);
+                                        spans.push(Span::styled(
+                                            fragment.trim_end_matches('\n').to_string(),
+                                            Style::default()
+                                                .fg(fg)
+                                                .bg(colors.code_bg),
+                                        ));
+                                    }
+                                }
+                                Err(_) => {
+                                    // Fallback: render without highlighting.
+                                    spans.push(Span::styled(
+                                        line_text
+                                            .trim_end_matches('\n')
+                                            .to_string(),
+                                        Style::default()
+                                            .fg(colors.accent)
+                                            .bg(colors.code_bg),
+                                    ));
+                                }
+                            }
+                            lines.push(Line::from(spans));
+                        }
+                    } else {
+                        // No syntax found: fall back to single-color rendering.
+                        for line in text.lines() {
+                            lines.push(Line::styled(
+                                format!("  {line}"),
+                                Style::default()
+                                    .fg(colors.accent)
+                                    .bg(colors.code_bg),
+                            ));
+                        }
+                    }
+                } else if in_link {
+                    // Accumulate link text for hyperlink rendering.
+                    link_text.push_str(&text);
+                } else {
+                    let base_color = if in_heading {
+                        colors.header
+                    } else {
+                        colors.assistant_msg
+                    };
+                    let mut style = Style::default().fg(base_color);
+                    if bold || in_heading {
+                        style = style.add_modifier(Modifier::BOLD);
+                    }
+                    if italic {
+                        style = style.add_modifier(Modifier::ITALIC);
+                    }
+                    current_spans.push(Span::styled(text.to_string(), style));
+                }
+            }
+
+            // ── Inline code ────────────────────────────────────────
+            MdEvent::Code(code) => {
+                if in_table_cell {
+                    current_cell.push('`');
+                    current_cell.push_str(&code);
+                    current_cell.push('`');
+                    continue;
+                }
+                current_spans.push(Span::styled(
+                    format!("`{code}`"),
+                    Style::default().fg(colors.accent),
+                ));
+            }
+
+            // ── Line breaks ────────────────────────────────────────
+            MdEvent::SoftBreak | MdEvent::HardBreak => {
+                if in_table_cell {
+                    current_cell.push(' ');
+                    continue;
+                }
+                lines.push(Line::from(std::mem::take(&mut current_spans)));
+                if in_blockquote {
+                    current_spans.push(Span::styled(
+                        "> ".to_string(),
+                        Style::default()
+                            .fg(colors.dim)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    if !current_spans.is_empty() {
+        lines.push(Line::from(current_spans));
+    }
+
+    lines
+}
+
+/// Render a collected table as formatted lines.
+///
+/// The first row in `rows` is treated as the header. Column widths are
+/// calculated from the maximum content width across all rows.
+fn render_table(rows: &[Vec<String>], lines: &mut Vec<Line<'static>>, colors: &ThemeColors) {
+    if rows.is_empty() {
+        return;
+    }
+
+    // Determine column count and widths.
+    let col_count = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    if col_count == 0 {
+        return;
+    }
+
+    let mut col_widths = vec![0usize; col_count];
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            if i < col_count {
+                col_widths[i] = col_widths[i].max(cell.len());
+            }
+        }
+    }
+    // Ensure minimum width of 1.
+    for w in &mut col_widths {
+        if *w == 0 {
+            *w = 1;
+        }
+    }
+
+    let border_style = Style::default().fg(colors.dim);
+    let header_style = Style::default()
+        .fg(colors.assistant_msg)
+        .add_modifier(Modifier::BOLD);
+    let cell_style = Style::default().fg(colors.assistant_msg);
+
+    // Helper to build a row line.
+    let build_row = |row: &[String], style: Style| -> Line<'static> {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        spans.push(Span::styled("| ".to_string(), border_style));
+        for (i, width) in col_widths.iter().enumerate() {
+            let content = row.get(i).map(|s| s.as_str()).unwrap_or("");
+            spans.push(Span::styled(
+                format!("{:<width$}", content, width = width),
+                style,
+            ));
+            spans.push(Span::styled(" | ".to_string(), border_style));
+        }
+        Line::from(spans)
+    };
+
+    // Header row.
+    lines.push(build_row(&rows[0], header_style));
+
+    // Separator row.
+    {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        spans.push(Span::styled("|".to_string(), border_style));
+        for width in &col_widths {
+            spans.push(Span::styled(
+                "-".repeat(width + 2),
+                border_style,
+            ));
+            spans.push(Span::styled("|".to_string(), border_style));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    // Body rows.
+    for row in rows.iter().skip(1) {
+        lines.push(build_row(row, cell_style));
+    }
+
+    lines.push(Line::raw(String::new()));
+}

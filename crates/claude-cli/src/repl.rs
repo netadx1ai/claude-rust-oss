@@ -1,0 +1,423 @@
+//! Main interactive REPL mode.
+//!
+//! Initialises every subsystem, wires the agent loop (with real tool execution)
+//! to the TUI via channels, and runs both concurrently until the user exits or
+//! Ctrl-C is pressed.
+//!
+//! The agent loop uses `claude_core::AgentLoop` which dispatches tool calls
+//! through `claude_tools::ToolRegistry`, so tools like Bash, Read, Edit, Write,
+//! Glob, Grep, etc. actually execute and return real content.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+use tracing::{debug, info};
+
+use claude_api::client::{AnthropicClient, ClientConfig};
+use claude_api::request::SystemPrompt;
+use claude_api::{RetryConfig, ToolDefinition};
+use claude_config::auth::resolve_auth;
+use claude_config::dirs;
+use claude_config::env::EnvVars;
+use claude_config::models::{default_model, ModelId};
+use claude_config::settings::SettingsManager;
+use claude_core::agent_loop::{AgentLoop, AgentLoopConfig};
+use claude_core::compaction::CompactionConfig;
+use claude_core::conversation::Conversation;
+use claude_core::events::{self, AgentEvent};
+use claude_permissions::PermissionChecker;
+use claude_skills::hooks::HookRunner;
+use claude_tools::ToolPromptContext;
+use claude_tui::app::App;
+use claude_tui::events::AgentEvent as TuiAgentEvent;
+use claude_tui::permission::PermissionResponse;
+use claude_tui::theme::Theme;
+
+use crate::cli::Cli;
+
+// ---------------------------------------------------------------------------
+// Public entry point
+// ---------------------------------------------------------------------------
+
+/// Run the interactive REPL.
+pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode) -> Result<()> {
+    // -- 1. Working directory & project dirs ---------------------------------
+    let cwd = std::env::current_dir().context("failed to determine working directory")?;
+    let _proj_dir = dirs::project_dir(&cwd);
+    dirs::ensure_dirs().ok(); // best-effort
+    dirs::ensure_project_dirs(&_proj_dir).ok();
+
+    info!(cwd = %cwd.display(), "initialising REPL");
+
+    // -- 2. Load & merge settings --------------------------------------------
+    let mut settings_mgr = SettingsManager::load(&cwd).context("failed to load settings")?;
+    apply_cli_overrides(cli, &mut settings_mgr);
+    let settings = settings_mgr.merged.clone();
+
+    debug!(?settings, "merged settings");
+
+    // -- 3. Resolve authentication -------------------------------------------
+    let auth = resolve_auth().context(
+        "no authentication credentials found. Set CC_API_KEY, \
+         CC_SESSION_TOKEN, or authenticate via OAuth.",
+    )?;
+    info!(method = ?auth.method, "authenticated");
+
+    // -- 4. Create API client ------------------------------------------------
+    let base_url = EnvVars::api_base_url()
+        .or_else(|| settings.api_base_url.clone())
+        .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+    debug!(base_url = %base_url, "resolved API base URL");
+
+    let api_client = Arc::new(AnthropicClient::new(ClientConfig {
+        api_key: auth.header_value(),
+        base_url,
+        ..ClientConfig::default()
+    }));
+
+    // -- 5. Resolve model ----------------------------------------------------
+    let model = resolve_model(cli, &settings);
+    info!(model = %model, "using model");
+
+    // -- 6. System prompt ----------------------------------------------------
+    let mut system_prompt = if let Some(ref custom) = cli.system_prompt {
+        custom.clone()
+    } else {
+        "You are Claude, an AI assistant by Anthropic. Be helpful, harmless, and honest."
+            .to_string()
+    };
+
+    // Append additional text after the system prompt if requested.
+    if let Some(ref append) = cli.append_system_prompt {
+        system_prompt.push('\n');
+        system_prompt.push_str(append);
+    }
+
+    // -- 7. Theme ------------------------------------------------------------
+    let theme: Theme = settings.theme.map(Theme::from).unwrap_or_default();
+    let vim_mode = matches!(
+        settings.editor_mode,
+        Some(claude_config::settings::EditorMode::Vim)
+    );
+
+    // -- 8. Tool registry & definitions --------------------------------------
+    let tool_registry = Arc::new(claude_tools::register_builtin_tools());
+
+    let os_name = std::env::consts::OS.to_string();
+    let shell_name = std::env::var("SHELL")
+        .unwrap_or_else(|_| "/bin/sh".to_string())
+        .rsplit('/')
+        .next()
+        .unwrap_or("sh")
+        .to_string();
+
+    let prompt_ctx = ToolPromptContext {
+        cwd: cwd.clone(),
+        os: os_name.clone(),
+        shell: shell_name.clone(),
+        has_mcp_tools: false,
+    };
+
+    let tool_definitions: Vec<ToolDefinition> = tool_registry
+        .iter()
+        .filter(|t| t.is_enabled() && !t.should_defer())
+        .map(|t| ToolDefinition {
+            name: t.name().to_string(),
+            description: Some(t.prompt(&prompt_ctx)),
+            input_schema: t.input_schema(),
+            cache_control: None,
+        })
+        .collect();
+
+    info!(
+        tool_count = tool_definitions.len(),
+        "registered {} tool definitions for the API",
+        tool_definitions.len()
+    );
+
+    // -- 9. Permission checker -----------------------------------------------
+    let permission_checker = Arc::new(PermissionChecker::new(permission_mode, Vec::new()));
+
+    // -- 10. Abort signal ----------------------------------------------------
+    let abort = Arc::new(AtomicBool::new(false));
+
+    // -- 11. Hook runner (empty for now) -------------------------------------
+    let hook_runner = Arc::new(HookRunner::empty());
+
+    // -- 12. Channels --------------------------------------------------------
+    //
+    // user_tx  -> user_rx   : user text from TUI to agent task
+    // tui_tx   -> tui_rx    : TuiAgentEvent from agent task to TUI
+    // perm_tx  -> _perm_rx  : permission responses from TUI to agent
+    let (user_tx, mut user_rx) = mpsc::unbounded_channel::<String>();
+    let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
+    let (perm_tx, mut _perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
+
+    // -- 13. Set up terminal -------------------------------------------------
+    let terminal = App::setup_terminal().context("failed to initialise terminal")?;
+
+    // -- 14. Build the TUI App -----------------------------------------------
+    let mut app = App::new(theme, vim_mode, user_tx, perm_tx);
+    app.status.model = model.to_string();
+
+    // If there is an initial prompt, display it and switch to streaming mode.
+    let initial_prompt = cli.prompt.clone();
+    if let Some(ref prompt) = initial_prompt {
+        use claude_tui::app::AppMode;
+        use claude_tui::output::Message as OutputMessage;
+        app.output.push(OutputMessage::User(prompt.clone()));
+        app.mode = AppMode::Streaming;
+        app.status.mode = AppMode::Streaming;
+    }
+
+    // -- 15. Fork handling (--fork) -------------------------------------------
+    let fork_session_id = cli.fork.clone();
+
+    // -- 16. Spawn the agent task --------------------------------------------
+    //
+    // For each user message we create a fresh AgentLoop + event channel pair,
+    // run the loop to completion, then bridge core events to TUI events.
+    let agent_client = api_client.clone();
+    let agent_abort = abort.clone();
+
+    tokio::spawn(async move {
+        // Session-level conversation state persists across user turns.
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let mut conversation = Conversation::new(session_id.clone());
+
+        // If --fork was specified, load messages from the source session and
+        // create a forked session via SessionStore::fork().
+        if let Some(ref source_session_id) = fork_session_id {
+            let proj_dir = dirs::project_dir(&cwd);
+            let source_dir = dirs::session_dir(&proj_dir, source_session_id);
+            let new_dir = dirs::session_dir(&proj_dir, &session_id);
+            let cwd_str = cwd.to_string_lossy().to_string();
+
+            match claude_config::SessionStore::open(&source_dir, &cwd_str) {
+                Ok(source_store) => {
+                    // Find the last message UUID in the source session.
+                    match source_store.read_all() {
+                        Ok(messages) => {
+                            if let Some(last_msg) = messages.last() {
+                                match source_store.fork(&new_dir, &last_msg.uuid, &cwd_str) {
+                                    Ok(_new_store) => {
+                                        // Pre-populate the conversation with forked messages.
+                                        for msg in &messages {
+                                            match msg.role {
+                                                claude_config::session::MessageRole::User => {
+                                                    if let Some(text) = msg.content.as_str() {
+                                                        conversation.push_user(text);
+                                                    }
+                                                }
+                                                claude_config::session::MessageRole::Assistant => {
+                                                    if let Some(text) = msg.content.as_str() {
+                                                        conversation.push_assistant(
+                                                            claude_api::types::Message::assistant(text),
+                                                        );
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        info!(
+                                            source = %source_session_id,
+                                            new = %session_id,
+                                            message_count = messages.len(),
+                                            "forked session"
+                                        );
+                                    }
+                                    Err(e) => {
+                                        tracing::error!("failed to fork session: {e}");
+                                    }
+                                }
+                            } else {
+                                tracing::warn!("source session has no messages to fork");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!("failed to read source session messages: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("failed to open source session for fork: {e}");
+                }
+            }
+        }
+
+        // If an initial prompt was given on the CLI, process it immediately.
+        let mut pending_first = initial_prompt.clone();
+
+        loop {
+            // Get the next user message.
+            let user_text = if let Some(text) = pending_first.take() {
+                text
+            } else {
+                match user_rx.recv().await {
+                    Some(text) => text,
+                    None => break, // TUI closed
+                }
+            };
+
+            // Add user message to conversation.
+            conversation.push_user(&user_text);
+
+            // Create a fresh event channel for this turn.
+            let (core_event_tx, mut core_event_rx) = events::event_channel();
+
+            // Build the AgentLoop config for this turn.
+            let turn_config = AgentLoopConfig {
+                model: model.to_string(),
+                max_turns: 0, // unlimited
+                system_prompt: SystemPrompt::Text(system_prompt.clone()),
+                tool_definitions: tool_definitions.clone(),
+                compaction: CompactionConfig::default(),
+                max_output_tokens: 16_000,
+                cwd: cwd.clone(),
+                os: os_name.clone(),
+                shell: shell_name.clone(),
+                session_id: session_id.clone(),
+            };
+
+            // Build the AgentLoop for this turn.
+            let agent_loop = AgentLoop::new(
+                turn_config,
+                agent_client.clone(),
+                RetryConfig::default(),
+                permission_checker.clone(),
+                hook_runner.clone(),
+                agent_abort.clone(),
+                core_event_tx,
+                tool_registry.clone(),
+            );
+
+            // Spawn a bridge task that forwards core AgentEvents to TUI events.
+            let bridge_tui_tx = tui_tx.clone();
+            let bridge_handle = tokio::spawn(async move {
+                while let Some(event) = core_event_rx.recv().await {
+                    let tui_event = match event {
+                        AgentEvent::StreamingText { text } => {
+                            TuiAgentEvent::AssistantText(text)
+                        }
+                        AgentEvent::ToolUseStarted { id, name, input } => {
+                            let desc = format!(
+                                "{} {}",
+                                name,
+                                serde_json::to_string(&input)
+                                    .unwrap_or_default()
+                                    .chars()
+                                    .take(200)
+                                    .collect::<String>()
+                            );
+                            TuiAgentEvent::ToolUse {
+                                tool_id: id,
+                                tool_name: name,
+                                description: desc,
+                            }
+                        }
+                        AgentEvent::ToolUseCompleted { id, name: _, result } => {
+                            let output = match &result.content {
+                                claude_api::types::ToolResultContent::Text(t) => {
+                                    t.chars().take(2000).collect::<String>()
+                                }
+                                claude_api::types::ToolResultContent::Blocks(blocks) => {
+                                    format!("[{} content blocks]", blocks.len())
+                                }
+                            };
+                            TuiAgentEvent::ToolResult {
+                                tool_id: id,
+                                output,
+                                is_error: result.is_error,
+                            }
+                        }
+                        AgentEvent::ToolUsePermissionNeeded { id, name, input } => {
+                            TuiAgentEvent::PermissionRequest {
+                                tool_id: id,
+                                tool_name: name.clone(),
+                                description: format!("Tool {} needs permission", name),
+                                command: input
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from),
+                                file_path: input
+                                    .get("file_path")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from),
+                            }
+                        }
+                        AgentEvent::UsageUpdate { usage } => TuiAgentEvent::UsageUpdate {
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                            cost_usd: 0.0,
+                        },
+                        AgentEvent::Error { message } => TuiAgentEvent::Error(message),
+                        // Events that don't need TUI forwarding.
+                        AgentEvent::TurnStarted { .. }
+                        | AgentEvent::TurnCompleted { .. }
+                        | AgentEvent::Compacting
+                        | AgentEvent::CompactionDone
+                        | AgentEvent::StreamingThinking { .. }
+                        | AgentEvent::Completed { .. } => continue,
+                    };
+                    if bridge_tui_tx.send(tui_event).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            // Run the agent loop for this user turn. The loop drives the
+            // full conversation including multi-turn tool use.
+            let result = agent_loop.run(&mut conversation).await;
+
+            info!(
+                exit_reason = ?result.exit_reason,
+                turns = result.turn_count,
+                "agent loop completed for user turn"
+            );
+
+            // The bridge task will end once core_event_tx is dropped (when
+            // agent_loop goes out of scope). Abort it in case it's stuck.
+            bridge_handle.abort();
+
+            // Signal the TUI that the assistant is done for this turn.
+            let _ = tui_tx.send(TuiAgentEvent::AssistantDone);
+        }
+    });
+
+    // -- 16. Run the TUI event loop (blocks until quit) ----------------------
+    app.run(terminal, tui_rx).await?;
+
+    info!("REPL exited cleanly");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Resolve the model to use from CLI flags, settings, and defaults.
+fn resolve_model(cli: &Cli, settings: &claude_config::Settings) -> ModelId {
+    if let Some(ref m) = cli.model {
+        return ModelId::new(m.clone());
+    }
+    if let Some(ref m) = settings.model {
+        return ModelId::new(m.clone());
+    }
+    default_model()
+}
+
+/// Apply CLI flag overrides into the settings manager.
+fn apply_cli_overrides(cli: &Cli, mgr: &mut SettingsManager) {
+    let mut flags = claude_config::Settings::default();
+
+    if cli.verbose {
+        flags.verbose = Some(true);
+    }
+    if let Some(ref m) = cli.model {
+        flags.model = Some(m.clone());
+    }
+
+    mgr.apply_flags(flags);
+}

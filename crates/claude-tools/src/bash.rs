@@ -1,0 +1,631 @@
+//! BashTool — execute shell commands.
+//!
+//! Features:
+//! - Executes via `tokio::process::Command`
+//! - macOS sandbox-exec support (seatbelt profiles)
+//! - Background execution with task ID tracking
+//! - Timeout handling (max 600 seconds)
+//! - stdout/stderr capture with size limits
+//! - Image detection in output (base64 data: URIs)
+//! - Large output persistence to disk
+//! - `dangerouslyDisableSandbox` flag
+
+use crate::{ContentBlock, Tool, ToolContext, ToolPromptContext, ToolResult, ToolResultBlock};
+use anyhow::{bail, Result};
+use async_trait::async_trait;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::io::AsyncReadExt;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+/// Maximum command execution timeout in seconds.
+const MAX_TIMEOUT_SECS: u64 = 600;
+/// Default timeout in seconds.
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
+/// Maximum output size in bytes before truncation.
+const MAX_OUTPUT_BYTES: usize = 1_000_000;
+
+pub struct BashTool;
+
+#[async_trait]
+impl Tool for BashTool {
+    fn name(&self) -> &str {
+        "Bash"
+    }
+
+    fn description(&self) -> &str {
+        "Execute a bash command"
+    }
+
+    fn prompt(&self, ctx: &ToolPromptContext) -> String {
+        format!(
+            "Executes a given bash command and returns its output.\n\
+             The working directory is: {cwd}\n\
+             Platform: {os}\n\
+             Shell: {shell}\n\
+             Max timeout: {MAX_TIMEOUT_SECS}s (default {DEFAULT_TIMEOUT_SECS}s).\n\
+             Use `run_in_background` to launch long-running tasks.",
+            cwd = ctx.cwd.display(),
+            os = ctx.os,
+            shell = ctx.shell,
+        )
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "required": ["command"],
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "The bash command to execute"
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Clear description of what the command does"
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": "Timeout in milliseconds (max 600000)"
+                },
+                "run_in_background": {
+                    "type": "boolean",
+                    "description": "Run this command in the background"
+                },
+                "dangerouslyDisableSandbox": {
+                    "type": "boolean",
+                    "description": "Disable sandbox protections"
+                }
+            }
+        })
+    }
+
+    fn is_read_only(&self, _input: &serde_json::Value) -> bool {
+        false
+    }
+
+    async fn validate_input(&self, input: &serde_json::Value, _ctx: &ToolContext) -> Result<()> {
+        let command = input
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if command.is_empty() {
+            bail!("command is required and must not be empty");
+        }
+        if let Some(timeout) = input.get("timeout").and_then(|v| v.as_f64()) {
+            if timeout > (MAX_TIMEOUT_SECS * 1000) as f64 {
+                bail!("timeout must not exceed {}ms", MAX_TIMEOUT_SECS * 1000);
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute(&self, mut input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
+        normalize_bash_input(&mut input, &ctx.cwd);
+        let command = input["command"].as_str().unwrap_or("").to_string();
+        let timeout_ms = input
+            .get("timeout")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(DEFAULT_TIMEOUT_SECS * 1000);
+        let run_in_background = input
+            .get("run_in_background")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let disable_sandbox = input
+            .get("dangerouslyDisableSandbox")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let cwd = ctx.cwd.clone();
+
+        if run_in_background {
+            return self
+                .execute_background(command, cwd, ctx)
+                .await;
+        }
+
+        self.execute_foreground(&command, cwd, timeout_ms, disable_sandbox, ctx)
+            .await
+    }
+
+    fn format_result(&self, result: &ToolResult, tool_use_id: &str) -> ToolResultBlock {
+        // Check for base64 image data in text output.
+        if let ToolResult::Text(text) = result {
+            if let Some(image_block) = extract_image_from_output(text) {
+                return ToolResultBlock {
+                    tool_use_id: tool_use_id.to_string(),
+                    content: vec![image_block],
+                    is_error: false,
+                };
+            }
+        }
+        // Inline default formatting to avoid recursive call.
+        match result {
+            ToolResult::Text(text) => ToolResultBlock {
+                tool_use_id: tool_use_id.to_string(),
+                content: vec![ContentBlock::Text { text: text.clone() }],
+                is_error: false,
+            },
+            ToolResult::Error(msg) => ToolResultBlock {
+                tool_use_id: tool_use_id.to_string(),
+                content: vec![ContentBlock::Text { text: msg.clone() }],
+                is_error: true,
+            },
+            ToolResult::Image { media_type, data } => ToolResultBlock {
+                tool_use_id: tool_use_id.to_string(),
+                content: vec![ContentBlock::Image {
+                    source: crate::ImageSource {
+                        media_type: media_type.clone(),
+                        data: data.clone(),
+                    },
+                }],
+                is_error: false,
+            },
+            ToolResult::Mixed(blocks) => ToolResultBlock {
+                tool_use_id: tool_use_id.to_string(),
+                content: blocks.clone(),
+                is_error: false,
+            },
+        }
+    }
+}
+
+impl BashTool {
+    /// Build the shell command, optionally wrapped in sandbox-exec on macOS.
+    ///
+    /// Uses the shell resolved from `ToolContext` (preferred_shell > SHELL env > bash).
+    fn build_command(
+        &self,
+        command: &str,
+        cwd: &PathBuf,
+        disable_sandbox: bool,
+        shell: &str,
+    ) -> tokio::process::Command {
+        if cfg!(target_os = "macos") && !disable_sandbox {
+            let profile = generate_seatbelt_profile(cwd);
+            let mut cmd = tokio::process::Command::new("sandbox-exec");
+            cmd.arg("-p")
+                .arg(&profile)
+                .arg(shell)
+                .arg("-c")
+                .arg(command)
+                .current_dir(cwd)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            cmd
+        } else {
+            let mut cmd = tokio::process::Command::new(shell);
+            cmd.arg("-c")
+                .arg(command)
+                .current_dir(cwd)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            cmd
+        }
+    }
+
+    async fn execute_foreground(
+        &self,
+        command: &str,
+        cwd: PathBuf,
+        timeout_ms: u64,
+        disable_sandbox: bool,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult> {
+        let shell = ctx.resolve_shell();
+        let mut cmd = self.build_command(command, &cwd, disable_sandbox, &shell);
+        let mut child = cmd.spawn()?;
+
+        let timeout_duration = std::time::Duration::from_millis(timeout_ms);
+        let abort = ctx.abort_signal.clone();
+
+        // Spawn readers for stdout/stderr.
+        let mut stdout_handle = child.stdout.take().expect("stdout piped");
+        let mut stderr_handle = child.stderr.take().expect("stderr piped");
+
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::with_capacity(8192);
+            let _ = stdout_handle.read_to_end(&mut buf).await;
+            buf
+        });
+
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::with_capacity(8192);
+            let _ = stderr_handle.read_to_end(&mut buf).await;
+            buf
+        });
+
+        // Wait with timeout.
+        let result = tokio::select! {
+            status = child.wait() => {
+                let status = status?;
+                let stdout_bytes = stdout_task.await.unwrap_or_default();
+                let stderr_bytes = stderr_task.await.unwrap_or_default();
+                let stdout = truncate_output(&stdout_bytes);
+                let stderr = truncate_output(&stderr_bytes);
+                format_command_output(status.code(), &stdout, &stderr)
+            }
+            _ = tokio::time::sleep(timeout_duration) => {
+                let _ = child.kill().await;
+                ToolResult::Error(format!("Command timed out after {}ms", timeout_ms))
+            }
+            _ = wait_for_abort(abort) => {
+                let _ = child.kill().await;
+                ToolResult::Error("Command aborted".to_string())
+            }
+        };
+
+        Ok(result)
+    }
+
+    async fn execute_background(
+        &self,
+        command: String,
+        cwd: PathBuf,
+        ctx: &mut ToolContext,
+    ) -> Result<ToolResult> {
+        let task_id = Uuid::new_v4().to_string();
+        let output = Arc::new(RwLock::new(String::new()));
+        let completed = Arc::new(AtomicBool::new(false));
+
+        let bg_task = crate::BackgroundTask {
+            id: task_id.clone(),
+            description: command.clone(),
+            output: output.clone(),
+            completed: completed.clone(),
+        };
+
+        ctx.background_tasks
+            .write()
+            .await
+            .insert(task_id.clone(), bg_task);
+
+        // Spawn the background task.
+        let task_cwd = cwd.clone();
+        let shell = ctx.resolve_shell();
+        tokio::spawn(async move {
+            let result = tokio::process::Command::new(&shell)
+                .arg("-c")
+                .arg(&command)
+                .current_dir(&task_cwd)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await;
+
+            match result {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let mut o = output.write().await;
+                    *o = format!("stdout:\n{stdout}\nstderr:\n{stderr}");
+                }
+                Err(e) => {
+                    let mut o = output.write().await;
+                    *o = format!("Error: {e}");
+                }
+            }
+            completed.store(true, Ordering::Release);
+        });
+
+        Ok(ToolResult::Text(format!(
+            "Background task started with ID: {task_id}"
+        )))
+    }
+}
+
+/// Rename a camelCase or alternative key to the canonical snake_case key.
+/// Only inserts if the target key is not already present.
+fn normalize_alias(input: &mut serde_json::Value, from: &str, to: &str) {
+    if let Some(val) = input.as_object_mut().and_then(|o| o.remove(from)) {
+        input.as_object_mut().unwrap().entry(to).or_insert(val);
+    }
+}
+
+/// Normalize all input parameter aliases for the Bash tool.
+///
+/// - Renames `runInBackground` to `run_in_background`
+/// - Strips redundant `cd <cwd> && ` prefix from commands (DZq normalization)
+fn normalize_bash_input(input: &mut serde_json::Value, cwd: &std::path::Path) {
+    normalize_alias(input, "runInBackground", "run_in_background");
+
+    // Strip `cd <cwd> && ` prefix from the command — the command already runs
+    // in the working directory, so the prefix is redundant.
+    if let Some(command) = input.get("command").and_then(|v| v.as_str()).map(String::from) {
+        let cwd_str = cwd.display().to_string();
+        let prefix = format!("cd {} && ", cwd_str);
+        if command.starts_with(&prefix) {
+            let stripped = command[prefix.len()..].to_string();
+            input
+                .as_object_mut()
+                .unwrap()
+                .insert("command".to_string(), serde_json::Value::String(stripped));
+        }
+        // Also handle the single-quoted variant: cd '/path' &&
+        let prefix_quoted = format!("cd '{}' && ", cwd_str);
+        if command.starts_with(&prefix_quoted) {
+            let stripped = command[prefix_quoted.len()..].to_string();
+            input
+                .as_object_mut()
+                .unwrap()
+                .insert("command".to_string(), serde_json::Value::String(stripped));
+        }
+    }
+}
+
+/// Wait until the abort signal is set.
+async fn wait_for_abort(signal: Arc<AtomicBool>) {
+    loop {
+        if signal.load(Ordering::Relaxed) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Truncate output bytes to the maximum size, persisting full output to disk
+/// when it exceeds the inline limit.
+fn truncate_output(bytes: &[u8]) -> String {
+    if bytes.len() > MAX_OUTPUT_BYTES {
+        // Persist full output to a temp file so nothing is lost.
+        let persisted = persist_large_output(bytes);
+        let truncated = &bytes[..MAX_OUTPUT_BYTES];
+        let s = String::from_utf8_lossy(truncated);
+        match persisted {
+            Some((path, size)) => format!(
+                "{s}\n\n[Output truncated. Full output ({size} bytes) saved to {path}]"
+            ),
+            None => format!(
+                "{s}\n\n[Output truncated: {} bytes total]",
+                bytes.len()
+            ),
+        }
+    } else {
+        String::from_utf8_lossy(bytes).to_string()
+    }
+}
+
+/// Write `bytes` to a temporary file and return `(path, size)`.
+/// Returns `None` if the write fails (non-fatal).
+fn persist_large_output(bytes: &[u8]) -> Option<(String, usize)> {
+    use std::io::Write;
+    let dir = std::env::temp_dir();
+    let mut file = tempfile::Builder::new()
+        .prefix("claude-bash-output-")
+        .suffix(".txt")
+        .tempfile_in(&dir)
+        .ok()?;
+    file.write_all(bytes).ok()?;
+    // Persist the file so it is not deleted when the handle is dropped.
+    let path = file.into_temp_path();
+    let path_str = path.to_string_lossy().to_string();
+    let size = bytes.len();
+    // Keep the file on disk (do not auto-delete).
+    path.keep().ok()?;
+    Some((path_str, size))
+}
+
+/// Interpret a process exit code as a human-readable string.
+fn interpret_exit_code(code: i32) -> &'static str {
+    match code {
+        0 => "success",
+        1 => "general error",
+        2 => "misuse of shell command",
+        126 => "permission denied",
+        127 => "command not found",
+        130 => "interrupted (Ctrl+C)",
+        n if n > 128 => "killed by signal",
+        _ => "error",
+    }
+}
+
+/// Format combined stdout/stderr with exit code.
+fn format_command_output(code: Option<i32>, stdout: &str, stderr: &str) -> ToolResult {
+    let exit_code = code.unwrap_or(-1);
+    let mut parts = Vec::new();
+
+    if !stdout.is_empty() {
+        parts.push(stdout.to_string());
+    }
+    if !stderr.is_empty() {
+        if !parts.is_empty() {
+            parts.push(String::new());
+        }
+        parts.push(format!("stderr:\n{stderr}"));
+    }
+
+    let output = parts.join("\n");
+    let interpretation = interpret_exit_code(exit_code);
+    let code_detail = if exit_code > 128 {
+        let signal = exit_code - 128;
+        format!("Exit code: {exit_code} ({interpretation} {signal})")
+    } else {
+        format!("Exit code: {exit_code} ({interpretation})")
+    };
+
+    if exit_code != 0 {
+        if output.is_empty() {
+            ToolResult::Error(code_detail)
+        } else {
+            ToolResult::Error(format!("{output}\n\n{code_detail}"))
+        }
+    } else if output.is_empty() {
+        ToolResult::Text("(Bash completed with no output)".to_string())
+    } else {
+        ToolResult::Text(output)
+    }
+}
+
+/// Options controlling the seatbelt sandbox profile.
+struct SandboxOptions {
+    /// Whether network access is allowed.
+    allow_network: bool,
+    /// Whether PTY/TTY access is allowed.
+    allow_pty: bool,
+    /// Additional paths that should be readable.
+    extra_read_paths: Vec<String>,
+    /// Additional paths that should be writable.
+    extra_write_paths: Vec<String>,
+}
+
+impl Default for SandboxOptions {
+    fn default() -> Self {
+        Self {
+            allow_network: true,
+            allow_pty: true,
+            extra_read_paths: Vec::new(),
+            extra_write_paths: Vec::new(),
+        }
+    }
+}
+
+/// Generate a macOS sandbox-exec seatbelt profile.
+///
+/// The profile:
+/// - Denies all operations by default
+/// - Allows process execution and forking (required for bash)
+/// - Grants read access to system paths, HOME, CWD, and TMPDIR
+/// - Grants write access only to CWD and TMPDIR
+/// - Optionally restricts network and PTY access
+/// - Allows mach-lookup (required for many macOS system services)
+fn generate_seatbelt_profile(cwd: &PathBuf) -> String {
+    generate_seatbelt_profile_with_options(cwd, &SandboxOptions::default())
+}
+
+fn generate_seatbelt_profile_with_options(cwd: &PathBuf, opts: &SandboxOptions) -> String {
+    let cwd_str = cwd.display();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/unknown".to_string());
+    let tmpdir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
+    // Normalize TMPDIR — macOS often uses /private/var/folders/... symlinks
+    let tmpdir_private = if tmpdir.starts_with("/var/") {
+        format!("/private{tmpdir}")
+    } else {
+        tmpdir.clone()
+    };
+
+    let mut profile = String::with_capacity(2048);
+
+    // Header: deny-by-default policy
+    profile.push_str("(version 1)\n");
+    profile.push_str("(deny default)\n\n");
+
+    // Process operations — required for bash to function
+    profile.push_str("; Process operations\n");
+    profile.push_str("(allow process-exec)\n");
+    profile.push_str("(allow process-fork)\n");
+    profile.push_str("(allow signal (target self))\n\n");
+
+    // System info — many tools read sysctl values
+    profile.push_str("; System info\n");
+    profile.push_str("(allow sysctl-read)\n\n");
+
+    // Mach IPC — needed for DNS resolution, system services, etc.
+    profile.push_str("; Mach IPC (required for system services)\n");
+    profile.push_str("(allow mach-lookup)\n\n");
+
+    // Read access: system paths
+    profile.push_str("; Read access: system paths\n");
+    profile.push_str("(allow file-read*\n");
+    profile.push_str("    (subpath \"/usr\")\n");
+    profile.push_str("    (subpath \"/bin\")\n");
+    profile.push_str("    (subpath \"/sbin\")\n");
+    profile.push_str("    (subpath \"/Library\")\n");
+    profile.push_str("    (subpath \"/System\")\n");
+    profile.push_str("    (subpath \"/dev\")\n");
+    profile.push_str("    (subpath \"/private/tmp\")\n");
+    profile.push_str("    (subpath \"/private/var\")\n");
+    profile.push_str("    (subpath \"/etc\")\n");
+    profile.push_str("    (subpath \"/var\")\n");
+    profile.push_str("    (subpath \"/opt\")\n");
+    profile.push_str("    (subpath \"/nix\")\n");  // Nix package manager
+    profile.push_str(")\n\n");
+
+    // Read access: user home (read-only for safety)
+    profile.push_str("; Read access: user home directory\n");
+    profile.push_str(&format!("(allow file-read* (subpath \"{home}\"))\n\n"));
+
+    // Read+Write access: CWD (the working directory)
+    profile.push_str("; Read+Write access: working directory\n");
+    profile.push_str(&format!("(allow file-read* (subpath \"{cwd_str}\"))\n"));
+    profile.push_str(&format!("(allow file-write* (subpath \"{cwd_str}\"))\n\n"));
+
+    // Read+Write access: temp directories
+    profile.push_str("; Read+Write access: temp directories\n");
+    profile.push_str(&format!("(allow file-read* (subpath \"{tmpdir}\"))\n"));
+    profile.push_str(&format!("(allow file-write* (subpath \"{tmpdir}\"))\n"));
+    if tmpdir_private != tmpdir {
+        profile.push_str(&format!("(allow file-read* (subpath \"{tmpdir_private}\"))\n"));
+        profile.push_str(&format!("(allow file-write* (subpath \"{tmpdir_private}\"))\n"));
+    }
+    profile.push_str("(allow file-write* (subpath \"/private/tmp\"))\n\n");
+
+    // /dev/null and /dev/zero — always needed
+    profile.push_str("; Device files\n");
+    profile.push_str("(allow file-write* (literal \"/dev/null\"))\n");
+    profile.push_str("(allow file-read* (literal \"/dev/null\"))\n");
+    profile.push_str("(allow file-read* (literal \"/dev/zero\"))\n");
+    profile.push_str("(allow file-read* (literal \"/dev/urandom\"))\n");
+    profile.push_str("(allow file-read* (literal \"/dev/random\"))\n");
+
+    // PTY/TTY access — needed for interactive-ish commands
+    if opts.allow_pty {
+        profile.push_str("\n; PTY/TTY access\n");
+        profile.push_str("(allow file-read* (literal \"/dev/tty\"))\n");
+        profile.push_str("(allow file-write* (literal \"/dev/tty\"))\n");
+        profile.push_str("(allow file-read* (regex #\"^/dev/ttys[0-9]+$\"))\n");
+        profile.push_str("(allow file-write* (regex #\"^/dev/ttys[0-9]+$\"))\n");
+        profile.push_str("(allow file-read* (regex #\"^/dev/pty[a-z][0-9a-f]$\"))\n");
+        profile.push_str("(allow file-write* (regex #\"^/dev/pty[a-z][0-9a-f]$\"))\n");
+    }
+
+    // Extra read paths
+    for path in &opts.extra_read_paths {
+        profile.push_str(&format!("(allow file-read* (subpath \"{path}\"))\n"));
+    }
+
+    // Extra write paths
+    for path in &opts.extra_write_paths {
+        profile.push_str(&format!("(allow file-write* (subpath \"{path}\"))\n"));
+    }
+
+    // Deny writes to sensitive paths (these override broader allow rules)
+    profile.push_str("\n; Deny writes to sensitive paths\n");
+    // .git/hooks and .git/config — prevent hook injection and config tampering
+    profile.push_str(&format!(
+        "(deny file-write* (subpath \"{cwd_str}/.git/hooks\"))\n"
+    ));
+    profile.push_str(&format!(
+        "(deny file-write* (literal \"{cwd_str}/.git/config\"))\n"
+    ));
+    // SSH keys and config
+    profile.push_str(&format!("(deny file-write* (subpath \"{home}/.ssh\"))\n"));
+    // GPG keyring
+    profile.push_str(&format!("(deny file-write* (subpath \"{home}/.gnupg\"))\n"));
+    // Network credential files
+    profile.push_str(&format!("(deny file-write* (literal \"{home}/.netrc\"))\n"));
+    // npm auth config
+    profile.push_str(&format!("(deny file-write* (literal \"{home}/.npmrc\"))\n"));
+
+    // Network access
+    if opts.allow_network {
+        profile.push_str("\n; Network access\n");
+        profile.push_str("(allow network-outbound)\n");
+        profile.push_str("(allow network-inbound)\n");
+    }
+
+    profile
+}
+
+/// Check if output contains a base64-encoded image data URI and extract it.
+fn extract_image_from_output(text: &str) -> Option<ContentBlock> {
+    let re = regex::Regex::new(r"data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)")
+        .ok()?;
+    let caps = re.captures(text)?;
+    let media_type = caps.get(1)?.as_str().to_string();
+    let data = caps.get(2)?.as_str().to_string();
+    Some(ContentBlock::Image {
+        source: crate::ImageSource { media_type, data },
+    })
+}

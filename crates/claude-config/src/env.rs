@@ -1,0 +1,167 @@
+//! Environment variable handling for Claude Code.
+//!
+//! Provides typed accessors for all `CLAUDE_CODE_*`, `ANTHROPIC_*`, and
+//! `DISABLE_*` environment variables, plus feature flag overrides.
+
+use std::path::PathBuf;
+
+/// Centralized access to all Claude Code environment variables.
+///
+/// All methods read from the current process environment. No caching is
+/// performed — each call reads the env var fresh so that changes during
+/// execution are picked up.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnvVars;
+
+impl EnvVars {
+    // ── CC_* ───────────────────────────────────────────────
+
+    /// API key (`CC_API_KEY`).
+    pub fn api_key() -> Option<String> {
+        Self::get_non_empty("CC_API_KEY")
+    }
+
+    /// Custom API base URL (`CC_BASE_URL`).
+    pub fn api_base_url() -> Option<String> {
+        Self::get_non_empty("CC_BASE_URL")
+    }
+
+    /// Model override (`CC_MODEL`).
+    pub fn model_override() -> Option<String> {
+        Self::get_non_empty("CC_MODEL")
+    }
+
+    /// Small / fast model override (`CC_SMALL_MODEL`).
+    pub fn small_model_override() -> Option<String> {
+        Self::get_non_empty("CC_SMALL_MODEL")
+    }
+
+    /// Session access token (`CC_SESSION_TOKEN`).
+    pub fn session_access_token() -> Option<String> {
+        Self::get_non_empty("CC_SESSION_TOKEN")
+    }
+
+    /// Custom config directory (`CC_CONFIG_DIR`).
+    pub fn config_dir() -> Option<PathBuf> {
+        Self::get_non_empty("CC_CONFIG_DIR").map(PathBuf::from)
+    }
+
+    /// Maximum turns (`CC_MAX_TURNS`).
+    pub fn max_turns() -> Option<u32> {
+        Self::get_parsed("CC_MAX_TURNS")
+    }
+
+    /// Enable debug mode (`CC_DEBUG`).
+    pub fn debug() -> bool {
+        Self::is_truthy("CC_DEBUG")
+    }
+
+    /// Enable verbose output (`CC_VERBOSE`).
+    pub fn verbose() -> bool {
+        Self::is_truthy("CC_VERBOSE")
+    }
+
+    /// Disable auto-update checks (`CC_DISABLE_AUTO_UPDATE`).
+    pub fn disable_auto_update() -> bool {
+        Self::is_truthy("CC_DISABLE_AUTO_UPDATE")
+    }
+
+    /// Custom output format (`CC_OUTPUT_FORMAT`): json, text, stream.
+    pub fn output_format() -> Option<String> {
+        Self::get_non_empty("CC_OUTPUT_FORMAT")
+    }
+
+    /// Git mode — non-interactive (`CC_GIT_MODE`).
+    pub fn git_mode() -> bool {
+        Self::is_truthy("CC_GIT_MODE")
+    }
+
+    /// Headless / non-interactive mode (`CC_HEADLESS`).
+    pub fn headless() -> bool {
+        Self::is_truthy("CC_HEADLESS")
+    }
+
+    /// Custom system prompt (`CC_SYSTEM_PROMPT`).
+    pub fn system_prompt() -> Option<String> {
+        Self::get_non_empty("CC_SYSTEM_PROMPT")
+    }
+
+    /// Thinking budget (`CC_THINKING_BUDGET`).
+    pub fn thinking_budget() -> Option<u32> {
+        Self::get_parsed("CC_THINKING_BUDGET")
+    }
+
+    // ── DISABLE_* ───────────────────────────────────────────
+
+    /// Disable telemetry (`CC_DISABLE_TELEMETRY` or `DO_NOT_TRACK`).
+    pub fn disable_telemetry() -> bool {
+        Self::is_truthy("CC_DISABLE_TELEMETRY") || Self::is_truthy("DO_NOT_TRACK")
+    }
+
+    /// Disable error reporting (`CC_DISABLE_ERROR_REPORTING`).
+    pub fn disable_error_reporting() -> bool {
+        Self::is_truthy("CC_DISABLE_ERROR_REPORTING")
+    }
+
+    /// Disable auto-compact (`CC_DISABLE_AUTO_COMPACT`).
+    pub fn disable_auto_compact() -> bool {
+        Self::is_truthy("CC_DISABLE_AUTO_COMPACT")
+    }
+
+    /// Disable file checkpointing (`CC_DISABLE_CHECKPOINTS`).
+    pub fn disable_checkpoints() -> bool {
+        Self::is_truthy("CC_DISABLE_CHECKPOINTS")
+    }
+
+    /// Disable notifications (`CC_DISABLE_NOTIFICATIONS`).
+    pub fn disable_notifications() -> bool {
+        Self::is_truthy("CC_DISABLE_NOTIFICATIONS")
+    }
+
+    // ── Feature flags ───────────────────────────────────────
+
+    /// Force-enable or force-disable a feature via `CC_FEATURE_<NAME>=1|0`.
+    pub fn feature_flag(name: &str) -> Option<bool> {
+        let var_name = format!("CC_FEATURE_{}", name.to_uppercase().replace('-', "_"));
+        Self::get_non_empty(&var_name).map(|v| Self::parse_truthy(&v))
+    }
+
+    // ── Helpers ─────────────────────────────────────────────
+
+    /// Returns the value of an env var if it exists and is non-empty.
+    fn get_non_empty(name: &str) -> Option<String> {
+        std::env::var(name).ok().filter(|v| !v.is_empty())
+    }
+
+    /// Returns true if the env var is set to a truthy value (`1`, `true`, `yes`).
+    fn is_truthy(name: &str) -> bool {
+        Self::get_non_empty(name).is_some_and(|v| Self::parse_truthy(&v))
+    }
+
+    /// Parses a string as truthy.
+    fn parse_truthy(val: &str) -> bool {
+        matches!(val.to_lowercase().as_str(), "1" | "true" | "yes")
+    }
+
+    /// Parses an env var as the given type.
+    fn get_parsed<T: std::str::FromStr>(name: &str) -> Option<T> {
+        Self::get_non_empty(name).and_then(|v| v.parse().ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_truthy_values() {
+        assert!(EnvVars::parse_truthy("1"));
+        assert!(EnvVars::parse_truthy("true"));
+        assert!(EnvVars::parse_truthy("True"));
+        assert!(EnvVars::parse_truthy("yes"));
+        assert!(!EnvVars::parse_truthy("0"));
+        assert!(!EnvVars::parse_truthy("false"));
+        assert!(!EnvVars::parse_truthy("no"));
+        assert!(!EnvVars::parse_truthy(""));
+    }
+}
