@@ -29,6 +29,7 @@ use crate::{
     input::InputState,
     keybindings::{Action, KeybindingContext, KeybindingManager},
     layout::compute_layout,
+    notify::notify_completion,
     output::{Message, OutputState},
     permission::{PermissionResponse, PermissionState},
     status::StatusState,
@@ -608,6 +609,8 @@ pub struct App {
     pub current_theme: Theme,
     /// Whether brief mode is enabled (affects output rendering).
     pub brief_mode: bool,
+    /// Whether system notifications are enabled (terminal bell + OS notification).
+    pub notifications_enabled: bool,
     /// Attachments waiting to be sent with the next user message.
     pub pending_attachments: Vec<Attachment>,
     /// An action that requires a follow-up text input from the user.
@@ -637,11 +640,13 @@ impl App {
     /// - `vim_mode` — enable vim keybindings for the input area.
     /// - `user_tx` — channel for sending submitted user text to the agent.
     /// - `permission_tx` — channel for sending permission decisions.
+    /// - `notifications_enabled` — emit terminal bell (and OS notification on macOS) on turn completion.
     pub fn new(
         theme: Theme,
         vim_mode: bool,
         user_tx: UserInputTx,
         permission_tx: PermissionTx,
+        notifications_enabled: bool,
     ) -> Self {
         let colors = theme.colors();
         let mut input = InputState::new();
@@ -667,6 +672,7 @@ impl App {
             autocomplete: None,
             current_theme: theme,
             brief_mode: false,
+            notifications_enabled,
             pending_attachments: Vec::new(),
             pending_action: None,
             file_path_buffer: String::new(),
@@ -1641,6 +1647,7 @@ impl App {
                 self.output.finish_streaming();
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
+                notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
             }
             AgentEvent::ToolUse {
                 tool_id: _,

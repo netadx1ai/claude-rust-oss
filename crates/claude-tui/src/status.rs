@@ -5,7 +5,7 @@ use std::time::Instant;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Widget,
 };
@@ -161,6 +161,24 @@ impl Widget for StatusWidget<'_> {
                 .fg(self.colors.status_fg)
                 .bg(self.colors.status_bg),
         ));
+
+        // 529 overload indicator.
+        let count_529 = claude_api::retry::get_529_count();
+        if count_529 > 0 {
+            spans.push(Span::styled(
+                " | ",
+                Style::default()
+                    .fg(self.colors.dim)
+                    .bg(self.colors.status_bg),
+            ));
+            spans.push(Span::styled(
+                format!(" \u{26a0} {}x529", count_529),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .bg(self.colors.status_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
 
         // Mode indicator.
         let mode_str = match self.state.mode {

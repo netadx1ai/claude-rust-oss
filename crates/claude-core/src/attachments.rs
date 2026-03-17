@@ -78,6 +78,7 @@ impl Attachments {
             blocks.push(ContentBlock::Text(TextBlock {
                 text: reminder.clone(),
                 cache_control: None,
+                citations: Vec::new(),
             }));
         }
 
@@ -91,6 +92,7 @@ impl Attachments {
             blocks.push(ContentBlock::Text(TextBlock {
                 text,
                 cache_control: None,
+                citations: Vec::new(),
             }));
         }
 
@@ -104,6 +106,7 @@ impl Attachments {
             blocks.push(ContentBlock::Text(TextBlock {
                 text,
                 cache_control: None,
+                citations: Vec::new(),
             }));
         }
 

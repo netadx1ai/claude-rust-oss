@@ -85,6 +85,7 @@ pub async fn run(cli: &Cli, _permission_mode: PermissionMode) -> Result<()> {
             content: vec![ContentBlock::Text(claude_api::types::TextBlock {
                 text: prompt,
                 cache_control: None,
+                citations: Vec::new(),
             })],
         })
         .build();

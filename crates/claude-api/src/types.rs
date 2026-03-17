@@ -55,6 +55,7 @@ impl Message {
             content: vec![ContentBlock::Text(TextBlock {
                 text: text.into(),
                 cache_control: None,
+                citations: Vec::new(),
             })],
             model: None,
             stop_reason: None,
@@ -70,6 +71,7 @@ impl Message {
             content: vec![ContentBlock::Text(TextBlock {
                 text: text.into(),
                 cache_control: None,
+                citations: Vec::new(),
             })],
             model: None,
             stop_reason: None,
@@ -134,6 +136,9 @@ pub struct TextBlock {
     /// Optional cache control directive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
+    /// Citations accumulated from `citations_delta` SSE events, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<serde_json::Value>,
 }
 
 // ---------------------------------------------------------------------------

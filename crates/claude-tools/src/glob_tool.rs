@@ -71,7 +71,8 @@ impl Tool for GlobTool {
         Ok(())
     }
 
-    async fn execute(&self, input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
+    async fn execute(&self, mut input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
+        normalize_glob_input(&mut input);
         let pattern = input["pattern"].as_str().unwrap_or("").to_string();
         let search_dir = input
             .get("path")
@@ -95,6 +96,21 @@ impl Tool for GlobTool {
             }
         }
     }
+}
+
+/// Rename a camelCase or alternative key to the canonical snake_case key.
+/// Only inserts if the target key is not already present.
+fn normalize_alias(input: &mut serde_json::Value, from: &str, to: &str) {
+    if let Some(val) = input.as_object_mut().and_then(|o| o.remove(from)) {
+        input.as_object_mut().unwrap().entry(to).or_insert(val);
+    }
+}
+
+/// Normalize all input parameter aliases for the Glob tool.
+///
+/// - Renames `noIgnore` to `no_ignore` (camelCase alias)
+fn normalize_glob_input(input: &mut serde_json::Value) {
+    normalize_alias(input, "noIgnore", "no_ignore");
 }
 
 /// Execute file discovery using `rg --files --hidden --glob '<pattern>'`.

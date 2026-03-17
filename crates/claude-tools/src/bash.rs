@@ -338,9 +338,11 @@ fn normalize_alias(input: &mut serde_json::Value, from: &str, to: &str) {
 /// Normalize all input parameter aliases for the Bash tool.
 ///
 /// - Renames `runInBackground` to `run_in_background`
+/// - Renames `timeoutMs` to `timeout` (camelCase alias)
 /// - Strips redundant `cd <cwd> && ` prefix from commands (DZq normalization)
 fn normalize_bash_input(input: &mut serde_json::Value, cwd: &std::path::Path) {
     normalize_alias(input, "runInBackground", "run_in_background");
+    normalize_alias(input, "timeoutMs", "timeout");
 
     // Strip `cd <cwd> && ` prefix from the command — the command already runs
     // in the working directory, so the prefix is redundant.
