@@ -53,6 +53,62 @@ fn terminal_supports_osc8() -> bool {
     })
 }
 
+/// Detect which inline image protocol the terminal supports.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ImageProtocol {
+    Iterm2,   // iTerm2 / WezTerm / Ghostty / Hyper
+    Kitty,    // Kitty / Foot (supports Kitty protocol)
+    Sixel,    // xterm, mlterm (sixel) — we don't implement this, fall through to text
+    None,     // No inline image support
+}
+
+fn detect_image_protocol() -> ImageProtocol {
+    static PROTOCOL: OnceLock<ImageProtocol> = OnceLock::new();
+    *PROTOCOL.get_or_init(|| {
+        let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+        let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
+        if matches!(term_program.as_str(), "iterm.app" | "wezterm" | "ghostty" | "hyper" | "mintty") {
+            ImageProtocol::Iterm2
+        } else if term.contains("kitty") || std::env::var("KITTY_WINDOW_ID").is_ok() {
+            ImageProtocol::Kitty
+        } else {
+            ImageProtocol::None
+        }
+    })
+}
+
+/// Render an inline image and return the escape sequence string.
+/// Returns None if the terminal doesn't support inline images.
+fn render_inline_image_escape(data: &str, _media_type: &str, max_width: u32) -> Option<String> {
+    match detect_image_protocol() {
+        ImageProtocol::Iterm2 => {
+            // iTerm2 inline image protocol:
+            // ESC ] 1337 ; File=inline=1;width=NNNpx;preserveAspectRatio=1:<base64_data> BEL
+            Some(format!(
+                "\x1b]1337;File=inline=1;width={}px;preserveAspectRatio=1:{}\x07",
+                max_width.min(800),
+                data
+            ))
+        }
+        ImageProtocol::Kitty => {
+            // Kitty graphics protocol: split into 4096-byte base64 chunks
+            // ESC _ G a=T,f=100,m=1;<chunk> ESC \
+            // (f=100 means PNG/JPEG autodetect from data, a=T = transmit+display)
+            let chunks: Vec<&str> = data.as_bytes()
+                .chunks(4096)
+                .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                .collect();
+            let mut out = String::new();
+            for (i, chunk) in chunks.iter().enumerate() {
+                let more = if i + 1 < chunks.len() { 1 } else { 0 };
+                out.push_str(&format!("\x1b_Ga=T,f=100,m={};{}\x1b\\", more, chunk));
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 /// Render a hyperlink. If the terminal supports OSC 8, emit proper hyperlink
 /// escape sequences via `Span::raw()`. Otherwise, fall back to `text (url)`.
 fn render_hyperlink_spans(text: &str, url: &str, colors: &ThemeColors) -> Vec<Span<'static>> {
@@ -149,6 +205,11 @@ pub enum Message {
     },
     /// An informational / system message.
     System(String),
+    /// An inline image (base64-encoded, rendered via iTerm2/Kitty protocol).
+    Image {
+        media_type: String,
+        data: String,
+    },
     /// A tool currently executing (renders spinner).
     ToolProgress {
         tool_name: String,
@@ -245,6 +306,12 @@ impl OutputState {
         if self.auto_scroll {
             self.scroll_offset = u16::MAX;
         }
+    }
+
+    /// Push an inline image message.
+    pub fn push_image(&mut self, media_type: String, data: String) {
+        self.messages.push(Message::Image { media_type, data });
+        self.auto_scroll = true;
     }
 
     /// Append streaming text to the current assistant message.
@@ -414,6 +481,30 @@ impl OutputWidget<'_> {
                             Style::default().fg(self.colors.dim),
                         ),
                     ]));
+                }
+                Message::Image { media_type, data } => {
+                    // Try terminal inline image protocol first
+                    let protocol = detect_image_protocol();
+                    if protocol != ImageProtocol::None {
+                        // Emit the escape sequence as a raw span so ratatui passes it through
+                        if let Some(esc) = render_inline_image_escape(data, media_type, 600) {
+                            lines.push(Line::raw(esc));
+                            lines.push(Line::raw(String::new()));
+                        }
+                    } else {
+                        // Fallback: text description
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                "\u{1F4F7} ".to_string(),
+                                Style::default().fg(self.colors.dim),
+                            ),
+                            Span::styled(
+                                format!("[{media_type} image, {} bytes]", data.len() * 3 / 4),
+                                Style::default().fg(self.colors.dim).add_modifier(Modifier::ITALIC),
+                            ),
+                        ]));
+                        lines.push(Line::raw(String::new()));
+                    }
                 }
             }
         }
