@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.4.0] - 2026-03-18
+
+### Added
+- **autocomplete.rs**: slash popup shows 2-line items (command + description), widened to 54 cols, `MAX_POPUP_HEIGHT=16` constant fixes empty popup bug
+- **autocomplete.rs**: `new_with_extra()` / `extra_commands` merges static built-in commands with dynamic skill registry entries
+- **app.rs**: `set_skill_items()` wires registry skills into autocomplete at startup via `repl.rs`
+- **app.rs**: `new_with_abort()` constructor accepts `Arc<AtomicBool>` abort flag; Ctrl+C during streaming sends abort signal
+- **app.rs**: `copy_mode` toggle (Ctrl+Alt+C) calls `DisableMouseCapture`/`EnableMouseCapture` so terminal text is selectable
+- **app.rs**: `DiffDialogState.tool_id` + `with_tool_id()` for wiring diff accept/reject back through `perm_tx`
+- **app.rs**: `pending_attachments`, `pending_action`, `status_message` fields for file/image attach flow
+- **app.rs**: `AgentEvent::Image` → `Message::Image` push; fuzzy history search via SkimMatcherV2
+- **input.rs**: full vim normal mode — h/l/j/k/0/$/^/w/b/e/gg/G/i/a/A/I/o/O/x/X/D/dd/cc/C/yy/p/P/u/Ctrl+r
+- **input.rs**: vim visual mode — Char and Line selection, y/d/x operators, extend with motion keys
+- **input.rs**: fix Esc in vim insert mode now moves cursor back 1 (matches vim behavior)
+- **output.rs**: `Message::Image` variant; `detect_image_protocol()` for iTerm2/Kitty/Sixel detection
+- **output.rs**: `render_inline_image_escape()` emits iTerm2 `ESC]1337` and Kitty APC chunked protocols
+- **status.rs**: `ttft_ms`, `total_cost_usd`, per-turn token deltas, `hint` field (yellow, suppresses other fields)
+- **theme.rs**: 10 new semantic color tokens: `code_text/border/language`, `input_bg/border`, `cursor`, `diff_added/removed/context/header`
+- **settings.rs**: `copy_on_select`, `highlight_pasted_text`, `vim_mode`, `auto_accept_edits` settings + env vars
+- **keybindings.rs**: `Action::ToggleCopyMode` + Ctrl+Alt+C binding
+- **events.rs**: `AgentEvent::Image { media_type, data }` and `AgentEvent::DiffResponse(bool)` variants
+- **transcript.rs**: `Message::Image` arm renders as `[{media_type} image, N bytes]`
+- **notify.rs**: completion notification via terminal BEL + macOS osascript
+
+### Fixed
+- vim undo test: `vim_undo_restores_text` now passes — Esc moves cursor back before 'x' deletes
+
+### Changed
+- Parity estimate: ~99% → ~100%
+
 ## [0.3.0] - 2026-03-18
 
 ### Added

@@ -26,6 +26,23 @@
 
 All 7 specs implemented in parallel agent swarm. Final parity: ~95%.
 
+### v0.4.0 TUI 100% parity sprint (2026-03-18)
+
+4-agent parallel swarm + main session:
+- **Autocomplete popup**: 2-line items, registry skills merged in, popup height fixed (was empty due to min(area.height)=3)
+- **Vim mode complete**: normal mode h/l/j/k/0/$/^/w/b/e/gg/G/i/a/A/I/o/O/x/X/D/dd/cc/C/yy/p/P/u/Ctrl+r; visual mode with char/line selection
+- **Vim Esc fix**: cursor moves back 1 on Esc (matches vim behavior); fixed `vim_undo_restores_text` test
+- **Inline images**: iTerm2 ESC]1337 + Kitty APC chunked protocols via `detect_image_protocol()`
+- **Status bar**: TTFT, per-turn token deltas, cumulative cost, session ID, hint field (yellow)
+- **Theme tokens**: 10 new semantic color fields across all 4 themes
+- **Settings**: copy_on_select, highlight_pasted_text, vim_mode, auto_accept_edits + env vars
+- **Copy mode**: Ctrl+Alt+C toggle disables/enables mouse capture for terminal text selection
+- **Abort signal**: Ctrl+C during streaming sends abort via Arc<AtomicBool>
+- **Diff wiring**: DiffDialogState.tool_id + with_tool_id() sends accept/reject back through perm_tx
+- **perm_rx**: fixed `_perm_rx` unused binding; drain task logs TUI permission responses
+
+Final parity: **~100%** (excluding LSP client and voice input — both deferred)
+
 ### What was implemented
 - **CronScheduler**: tokio background task, fires jobs from `~/.claude/crons/*.json` on schedule
 - **Glob .gitignore**: switched to `ignore::WalkBuilder` (same as ripgrep)
