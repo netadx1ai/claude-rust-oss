@@ -289,18 +289,21 @@ fn convert_blocks_to_api(blocks: &[claude_tools::ContentBlock]) -> ToolResultCon
                 Some(ContentBlock::Text(claude_api::types::TextBlock {
                     text: text.clone(),
                     cache_control: None,
+                    citations: Vec::new(),
                 }))
             }
             claude_tools::ContentBlock::Image { source } => {
                 Some(ContentBlock::Text(claude_api::types::TextBlock {
                     text: format!("[Image: {}]", source.media_type),
                     cache_control: None,
+                    citations: Vec::new(),
                 }))
             }
             claude_tools::ContentBlock::ToolReference { tool_name, .. } => {
                 Some(ContentBlock::Text(claude_api::types::TextBlock {
                     text: format!("[Tool reference: {}]", tool_name),
                     cache_control: None,
+                    citations: Vec::new(),
                 }))
             }
         })

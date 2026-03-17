@@ -472,6 +472,7 @@ enum AccumulatingBlock {
     Text {
         text: String,
         cache_control: Option<CacheControl>,
+        citations: Vec<Value>,
     },
     ToolUse {
         id: String,
@@ -525,12 +526,14 @@ impl ContentBlockAccumulator {
                     self.blocks.push(AccumulatingBlock::Text {
                         text: String::new(),
                         cache_control: None,
+                        citations: Vec::new(),
                     });
                 }
                 self.blocks[idx] = match content_block {
                     ContentBlock::Text(tb) => AccumulatingBlock::Text {
                         text: tb.text.clone(),
                         cache_control: tb.cache_control.clone(),
+                        citations: tb.citations.clone(),
                     },
                     ContentBlock::ToolUse(tu) => AccumulatingBlock::ToolUse {
                         id: tu.id.clone(),
@@ -583,9 +586,18 @@ impl ContentBlockAccumulator {
                     ) => {
                         *signature = s.clone();
                     }
+                    (AccumulatingBlock::Text { citations, .. }, Delta::CitationsDelta { data }) => {
+                        // Accumulate citations from the delta into the text block.
+                        if let Some(Value::Array(arr)) = data.get("citations") {
+                            debug!("citations_delta: {} citations for block {}", arr.len(), idx);
+                            citations.extend(arr.iter().cloned());
+                        } else {
+                            trace!("CitationsDelta received for block {} (no citations array)", idx);
+                        }
+                    }
                     (_, Delta::CitationsDelta { .. }) => {
-                        // Citations deltas are acknowledged but not accumulated.
-                        trace!("CitationsDelta received for block at index {}", idx);
+                        // Citations on non-text blocks: log and ignore.
+                        trace!("CitationsDelta received for non-text block at index {}", idx);
                     }
                     _ => {
                         trace!("Mismatched delta type for block at index {}", idx);
@@ -615,9 +627,11 @@ impl ContentBlockAccumulator {
                 AccumulatingBlock::Text {
                     text,
                     cache_control,
+                    citations,
                 } => ContentBlock::Text(TextBlock {
                     text,
                     cache_control,
+                    citations,
                 }),
                 AccumulatingBlock::ToolUse {
                     id,

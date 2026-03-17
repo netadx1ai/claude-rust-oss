@@ -618,6 +618,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "base64",
+ "claude-api",
  "claude-config",
  "claude-core",
  "claude-skills",

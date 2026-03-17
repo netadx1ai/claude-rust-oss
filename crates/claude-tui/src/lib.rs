@@ -12,6 +12,7 @@ pub mod events;
 pub mod input;
 pub mod keybindings;
 pub mod layout;
+pub mod notify;
 pub mod output;
 pub mod permission;
 pub mod status;

@@ -223,6 +223,7 @@ fn build_summarization_request(
         content: vec![ContentBlock::Text(TextBlock {
             text: conversation_text,
             cache_control: None,
+            citations: Vec::new(),
         })],
     };
 

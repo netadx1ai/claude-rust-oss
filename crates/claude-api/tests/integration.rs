@@ -34,6 +34,7 @@ fn hello_request() -> claude_api::request::MessagesRequest {
             content: vec![ContentBlock::Text(TextBlock {
                 text: "Say hello in one sentence.".to_string(),
                 cache_control: None,
+                citations: Vec::new(),
             })],
         })
         .build()

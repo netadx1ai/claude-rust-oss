@@ -165,7 +165,8 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     let terminal = App::setup_terminal().context("failed to initialise terminal")?;
 
     // -- 14. Build the TUI App -----------------------------------------------
-    let mut app = App::new(theme, vim_mode, user_tx, perm_tx);
+    let notifications_enabled = settings.notifications_enabled.unwrap_or(false);
+    let mut app = App::new(theme, vim_mode, user_tx, perm_tx, notifications_enabled);
     app.status.model = model.to_string();
 
     // If there is an initial prompt, display it and switch to streaming mode.

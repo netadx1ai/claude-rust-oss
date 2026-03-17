@@ -915,6 +915,7 @@ fn convert_blocks_to_api(
                     claude_api::types::TextBlock {
                         text: text.clone(),
                         cache_control: None,
+                        citations: Vec::new(),
                     },
                 ))
             }
@@ -934,6 +935,7 @@ fn convert_blocks_to_api(
                     claude_api::types::TextBlock {
                         text: format!("[Tool reference: {}]", tool_name),
                         cache_control: None,
+                        citations: Vec::new(),
                     },
                 ))
             }
