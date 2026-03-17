@@ -14,30 +14,30 @@ use ratatui::{
 
 use crate::theme::ThemeColors;
 
-/// Available slash commands for autocomplete.
-const SLASH_COMMANDS: &[&str] = &[
-    "/compact",
-    "/commit",
-    "/commit-push-pr",
-    "/simplify",
-    "/batch",
-    "/loop",
-    "/claude-api",
-    "/debug",
-    "/insights",
-    "/init-verifiers",
-    "/help",
-    "/model",
-    "/theme",
-    "/config",
-    "/quit",
+/// Available slash commands with descriptions.
+const SLASH_COMMANDS: &[(&str, &str)] = &[
+    ("/compact",        "compact conversation to save context"),
+    ("/commit",         "stage and commit changes with ai message"),
+    ("/commit-push-pr", "commit, push, and open a pull request"),
+    ("/simplify",       "review changed code for quality and reuse"),
+    ("/batch",          "run a prompt on multiple files in batch"),
+    ("/loop",           "run a command on a recurring interval"),
+    ("/claude-api",     "help with claude api / anthropic sdk"),
+    ("/debug",          "diagnose and fix errors in the codebase"),
+    ("/insights",       "summarise key learnings from this session"),
+    ("/init-verifiers", "scaffold test and lint verification hooks"),
+    ("/help",           "show available commands and keybindings"),
+    ("/model",          "switch the active claude model"),
+    ("/theme",          "pick a colour theme"),
+    ("/config",         "open settings overlay"),
+    ("/quit",           "exit claude"),
 ];
 
 /// State for the autocomplete popup.
 #[derive(Debug, Clone)]
 pub struct AutocompleteState {
-    /// Filtered list of matching suggestions.
-    pub suggestions: Vec<String>,
+    /// Filtered list of matching suggestions (command, description).
+    pub suggestions: Vec<(String, String)>,
     /// Currently selected index in the suggestion list.
     pub selected: usize,
     /// The prefix the user typed after `/`.
@@ -50,11 +50,7 @@ impl AutocompleteState {
     /// `prefix` should be the text after the leading `/`, e.g. for `/com` pass `"com"`.
     pub fn new(prefix: &str) -> Self {
         let query = format!("/{prefix}");
-        let suggestions: Vec<String> = SLASH_COMMANDS
-            .iter()
-            .filter(|cmd| cmd.starts_with(&query))
-            .map(|cmd| cmd.to_string())
-            .collect();
+        let suggestions = Self::filter(&query);
         Self {
             suggestions,
             selected: 0,
@@ -62,16 +58,19 @@ impl AutocompleteState {
         }
     }
 
+    fn filter(query: &str) -> Vec<(String, String)> {
+        SLASH_COMMANDS
+            .iter()
+            .filter(|(cmd, _)| cmd.starts_with(query))
+            .map(|(cmd, desc)| (cmd.to_string(), desc.to_string()))
+            .collect()
+    }
+
     /// Update the filter with a new prefix.
     pub fn update_filter(&mut self, prefix: &str) {
         let query = format!("/{prefix}");
-        self.suggestions = SLASH_COMMANDS
-            .iter()
-            .filter(|cmd| cmd.starts_with(&query))
-            .map(|cmd| cmd.to_string())
-            .collect();
+        self.suggestions = Self::filter(&query);
         self.prefix = prefix.to_string();
-        // Clamp selection.
         if self.selected >= self.suggestions.len() {
             self.selected = self.suggestions.len().saturating_sub(1);
         }
@@ -91,7 +90,7 @@ impl AutocompleteState {
 
     /// Return the currently selected command, if any.
     pub fn selected_command(&self) -> Option<&str> {
-        self.suggestions.get(self.selected).map(|s| s.as_str())
+        self.suggestions.get(self.selected).map(|(cmd, _)| cmd.as_str())
     }
 
     /// Returns `true` if there are suggestions to show.
@@ -138,9 +137,9 @@ impl AutocompleteState {
     fn builtin_commands() -> Vec<AutocompleteItem> {
         SLASH_COMMANDS
             .iter()
-            .map(|cmd| AutocompleteItem {
+            .map(|(cmd, desc)| AutocompleteItem {
                 command: cmd.to_string(),
-                description: String::new(),
+                description: desc.to_string(),
                 category: "builtin".to_string(),
             })
             .collect()
@@ -173,12 +172,15 @@ impl Widget for AutocompleteWidget<'_> {
             return;
         }
 
-        let popup_height = (self.state.suggestions.len() as u16 + 2)
-            .min(12)
-            .min(area.height);
-        let popup_width = 30u16.min(area.width.saturating_sub(2));
+        // Each suggestion uses 2 lines (command + description) plus 1 separator blank.
+        // Cap visible items at 6 to avoid covering the whole screen.
+        const LINES_PER_ITEM: u16 = 2;
+        const MAX_ITEMS: u16 = 6;
+        let visible_items = (self.state.suggestions.len() as u16).min(MAX_ITEMS);
+        let inner_h = visible_items * LINES_PER_ITEM;
+        let popup_height = (inner_h + 2).min(area.height); // +2 for border
+        let popup_width = 54u16.min(area.width.saturating_sub(2));
 
-        // Position above the provided area (input area), aligned to the left.
         let popup_y = area.y.saturating_sub(popup_height);
         let popup = Rect::new(area.x + 1, popup_y, popup_width, popup_height);
 
@@ -187,36 +189,55 @@ impl Widget for AutocompleteWidget<'_> {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(self.colors.border_focused))
-            .title(" Commands ");
+            .title(" Commands  ↑↓ navigate  Tab/Enter select  Esc dismiss ");
 
         let inner = block.inner(popup);
         block.render(popup, buf);
 
-        let max_visible = inner.height as usize;
+        let max_visible = (inner.height as usize) / (LINES_PER_ITEM as usize);
         let mut lines: Vec<Line<'static>> = Vec::new();
 
-        // Determine visible window around the selected item.
+        // Scroll window: keep selected item visible.
         let start = if self.state.selected >= max_visible {
             self.state.selected - max_visible + 1
         } else {
             0
         };
 
-        for (i, cmd) in self.state.suggestions.iter().enumerate().skip(start).take(max_visible) {
+        for (i, (cmd, desc)) in self.state.suggestions.iter().enumerate().skip(start).take(max_visible) {
             let is_selected = i == self.state.selected;
-            let style = if is_selected {
+
+            let cmd_style = if is_selected {
                 Style::default()
                     .fg(self.colors.selection_fg)
                     .bg(self.colors.selection_bg)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(self.colors.fg)
+                Style::default()
+                    .fg(self.colors.fg)
+                    .add_modifier(Modifier::BOLD)
             };
 
-            let marker = if is_selected { "> " } else { "  " };
+            let desc_style = if is_selected {
+                Style::default()
+                    .fg(self.colors.selection_fg)
+                    .bg(self.colors.selection_bg)
+            } else {
+                Style::default().fg(self.colors.dim)
+            };
+
+            let marker = if is_selected { "▶ " } else { "  " };
+
+            // Line 1: marker + command
             lines.push(Line::from(vec![
-                Span::styled(marker.to_string(), style),
-                Span::styled(cmd.clone(), style),
+                Span::styled(marker.to_string(), cmd_style),
+                Span::styled(cmd.clone(), cmd_style),
+            ]));
+
+            // Line 2: description (indented)
+            lines.push(Line::from(vec![
+                Span::styled("  ".to_string(), desc_style),
+                Span::styled(desc.clone(), desc_style),
             ]));
         }
 
