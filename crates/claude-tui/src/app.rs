@@ -631,6 +631,10 @@ pub struct App {
     session_info: String,
     /// Timestamp of last Ctrl+C press (for double-tap quit).
     last_ctrl_c: Option<Instant>,
+    /// Extra slash-command items sourced from the skill registry.
+    /// Each entry is `(command, description)`, e.g. `("/commit", "stage and commit")`.
+    /// Populated by `set_skill_items()` after construction.
+    skill_items: Vec<(String, String)>,
 }
 
 impl App {
@@ -683,7 +687,17 @@ impl App {
             should_quit: false,
             session_info: String::new(),
             last_ctrl_c: None,
+            skill_items: Vec::new(),
         }
+    }
+
+    /// Register additional slash-command completions sourced from a skill registry.
+    ///
+    /// Each `(command, description)` pair (e.g. `("/commit".to_string(), "…")`) will
+    /// be merged into the autocomplete popup when the user types `/`.  Call this
+    /// once after construction, before entering the event loop.
+    pub fn set_skill_items(&mut self, items: Vec<(String, String)>) {
+        self.skill_items = items;
     }
 
     /// Install a panic hook that restores the terminal before printing the panic.
@@ -1486,7 +1500,10 @@ impl App {
                 let text = self.input.text();
                 if let Some(prefix) = crate::autocomplete::should_autocomplete(&text) {
                     if self.autocomplete.is_none() {
-                        self.autocomplete = Some(crate::autocomplete::AutocompleteState::new(&prefix));
+                        self.autocomplete = Some(crate::autocomplete::AutocompleteState::new_with_extra(
+                            &prefix,
+                            &self.skill_items,
+                        ));
                         self.mode = AppMode::Autocomplete;
                         self.status.mode = AppMode::Autocomplete;
                     } else if let Some(ref mut ac) = self.autocomplete {

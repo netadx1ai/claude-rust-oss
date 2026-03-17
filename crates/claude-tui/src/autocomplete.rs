@@ -42,6 +42,8 @@ pub struct AutocompleteState {
     pub selected: usize,
     /// The prefix the user typed after `/`.
     pub prefix: String,
+    /// Extra commands sourced from the skill registry (command, description).
+    extra_commands: Vec<(String, String)>,
 }
 
 impl AutocompleteState {
@@ -49,27 +51,51 @@ impl AutocompleteState {
     ///
     /// `prefix` should be the text after the leading `/`, e.g. for `/com` pass `"com"`.
     pub fn new(prefix: &str) -> Self {
+        Self::new_with_extra(prefix, &[])
+    }
+
+    /// Create a new autocomplete state that merges static built-in commands with
+    /// extra skill commands sourced from the registry.
+    ///
+    /// `extra` is a slice of `(command, description)` pairs, e.g. from
+    /// [`AutocompleteState::load_from_registry`].
+    pub fn new_with_extra(prefix: &str, extra: &[(String, String)]) -> Self {
+        let extra_commands = extra.to_vec();
         let query = format!("/{prefix}");
-        let suggestions = Self::filter(&query);
+        let suggestions = Self::filter_with_extra(&query, &extra_commands);
         Self {
             suggestions,
             selected: 0,
             prefix: prefix.to_string(),
+            extra_commands,
         }
     }
 
     fn filter(query: &str) -> Vec<(String, String)> {
-        SLASH_COMMANDS
+        Self::filter_with_extra(query, &[])
+    }
+
+    fn filter_with_extra(query: &str, extra: &[(String, String)]) -> Vec<(String, String)> {
+        let mut results: Vec<(String, String)> = SLASH_COMMANDS
             .iter()
             .filter(|(cmd, _)| cmd.starts_with(query))
             .map(|(cmd, desc)| (cmd.to_string(), desc.to_string()))
-            .collect()
+            .collect();
+
+        // Merge in registry skills, deduplicating against the static list.
+        for (cmd, desc) in extra {
+            if cmd.starts_with(query) && !results.iter().any(|(c, _)| c == cmd) {
+                results.push((cmd.clone(), desc.clone()));
+            }
+        }
+        results
     }
 
     /// Update the filter with a new prefix.
     pub fn update_filter(&mut self, prefix: &str) {
         let query = format!("/{prefix}");
-        self.suggestions = Self::filter(&query);
+        let extra = self.extra_commands.clone();
+        self.suggestions = Self::filter_with_extra(&query, &extra);
         self.prefix = prefix.to_string();
         if self.selected >= self.suggestions.len() {
             self.selected = self.suggestions.len().saturating_sub(1);
@@ -172,13 +198,16 @@ impl Widget for AutocompleteWidget<'_> {
             return;
         }
 
-        // Each suggestion uses 2 lines (command + description) plus 1 separator blank.
+        // Each suggestion uses 2 lines (command + description).
         // Cap visible items at 6 to avoid covering the whole screen.
+        // Use a fixed maximum popup height (not capped to area.height, which is
+        // the input widget height and only ~3 rows).
         const LINES_PER_ITEM: u16 = 2;
         const MAX_ITEMS: u16 = 6;
+        const MAX_POPUP_HEIGHT: u16 = 16;
         let visible_items = (self.state.suggestions.len() as u16).min(MAX_ITEMS);
         let inner_h = visible_items * LINES_PER_ITEM;
-        let popup_height = (inner_h + 2).min(area.height); // +2 for border
+        let popup_height = (inner_h + 2).min(MAX_POPUP_HEIGHT); // +2 for border
         let popup_width = 54u16.min(area.width.saturating_sub(2));
 
         let popup_y = area.y.saturating_sub(popup_height);

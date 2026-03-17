@@ -30,6 +30,7 @@ use claude_core::events::{self, AgentEvent};
 use claude_permissions::PermissionChecker;
 use claude_prompt::builder::enrich_tool_description;
 use claude_skills::hooks::HookRunner;
+use claude_skills::registry::register_builtin_skills;
 use claude_tools::ToolPromptContext;
 use claude_tui::app::App;
 use claude_tui::events::AgentEvent as TuiAgentEvent;
@@ -168,6 +169,18 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     let notifications_enabled = settings.notifications_enabled.unwrap_or(false);
     let mut app = App::new(theme, vim_mode, user_tx, perm_tx, notifications_enabled);
     app.status.model = model.to_string();
+
+    // Populate autocomplete with skills from the registry so that `/` shows
+    // dynamically-loaded skills in addition to the static built-in commands.
+    {
+        let skill_registry = register_builtin_skills();
+        let skill_items: Vec<(String, String)> = skill_registry
+            .list_invocable()
+            .into_iter()
+            .map(|s| (format!("/{}", s.name), s.description.clone()))
+            .collect();
+        app.set_skill_items(skill_items);
+    }
 
     // If there is an initial prompt, display it and switch to streaming mode.
     let initial_prompt = cli.prompt.clone();
