@@ -19,12 +19,13 @@ use ratatui::{
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget, Wrap},
     Terminal,
 };
 use tokio::sync::mpsc;
 
 use crate::{
+    animation::AnimationState,
     diff::FileDiff,
     events::{spawn_event_reader, AgentEvent, UiEvent},
     input::InputState,
@@ -658,6 +659,10 @@ pub struct App {
     stall_hint_shown: bool,
     /// Read-only mode: input is suppressed (used for remote viewer and replay).
     pub readonly: bool,
+    /// Centralized animation state (shimmer, cursor blink, transitions).
+    pub animation: AnimationState,
+    /// Dirty flag: when false, skip redraw on tick to save CPU.
+    dirty: bool,
 }
 
 impl App {
@@ -728,6 +733,8 @@ impl App {
             last_agent_event: None,
             stall_hint_shown: false,
             readonly: false,
+            animation: AnimationState::default(),
+            dirty: true,
         }
     }
 
@@ -1464,8 +1471,11 @@ impl App {
                     }
                 }
 
-                self.prepare_output(&terminal);
-                terminal.draw(|f| self.draw(f))?;
+                if self.dirty {
+                    self.prepare_output(&terminal);
+                    terminal.draw(|f| self.draw(f))?;
+                    self.dirty = false;
+                }
             } else {
                 // All senders dropped — exit.
                 break;
@@ -1497,26 +1507,39 @@ impl App {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     ) {
         match event {
-            UiEvent::Key(key) => self.handle_key(key, terminal),
+            UiEvent::Key(key) => {
+                self.dirty = true;
+                self.animation.reset_cursor_blink();
+                self.handle_key(key, terminal);
+            }
             UiEvent::Mouse(mouse) => {
                 use crossterm::event::MouseEventKind;
                 match mouse.kind {
                     MouseEventKind::ScrollUp => {
                         self.output.scroll_up(3);
+                        self.dirty = true;
                     }
                     MouseEventKind::ScrollDown => {
                         self.output.scroll_down(3);
+                        self.dirty = true;
                     }
                     _ => {}
                 }
             }
             UiEvent::Resize(_w, _h) => {
+                self.dirty = true;
                 // Terminal will re-layout on next draw.
             }
             UiEvent::Tick => {
-                // Always tick status to expire flash messages.
-                self.status.tick();
+                // Tick status (flash expiry) and animation; mark dirty if visual state changed.
+                if self.status.tick() {
+                    self.dirty = true;
+                }
+                if self.animation.tick() {
+                    self.dirty = true;
+                }
                 if self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution {
+                    self.dirty = true; // Always redraw during streaming/tool execution
                     self.output.tick_spinner();
                     // Update terminal title with spinner.
                     let spinner_char = crate::output::SPINNER_FRAMES
@@ -1540,7 +1563,10 @@ impl App {
                     let _ = io::stdout().flush();
                 }
             }
-            UiEvent::Agent(agent_event) => self.handle_agent_event(agent_event),
+            UiEvent::Agent(agent_event) => {
+                self.dirty = true;
+                self.handle_agent_event(agent_event);
+            }
         }
     }
 
@@ -2727,6 +2753,7 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.border_focused))
             .title(" Settings ")
             .title_alignment(Alignment::Center);
@@ -2790,6 +2817,7 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.border_focused))
             .title(" Model Picker ")
             .title_alignment(Alignment::Center);
@@ -2852,6 +2880,7 @@ impl App {
         let title = format!(" Diff: {} ", diff_state.file_path);
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.border_focused))
             .title(title)
             .title_alignment(Alignment::Center);
@@ -2926,6 +2955,7 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.border_focused))
             .title(" Theme Picker ")
             .title_alignment(Alignment::Center);
@@ -2976,6 +3006,7 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.border_focused))
             .title(" History Search (Ctrl+R) ")
             .title_alignment(Alignment::Center);
@@ -3035,6 +3066,7 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.border_focused))
             .title(" Tasks ")
             .title_alignment(Alignment::Center);

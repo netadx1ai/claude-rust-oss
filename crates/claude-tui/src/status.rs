@@ -68,15 +68,17 @@ impl Default for StatusState {
 }
 
 impl StatusState {
-    /// Advance the spinner by one tick.
-    pub fn tick(&mut self) {
+    /// Advance the spinner by one tick. Returns `true` if visual state changed.
+    pub fn tick(&mut self) -> bool {
         self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
         // Expire flash messages after FLASH_DURATION_SECS.
         if let Some((_, created)) = &self.flash_message {
             if created.elapsed().as_secs() >= FLASH_DURATION_SECS {
                 self.flash_message = None;
+                return true; // Visual state changed — need redraw
             }
         }
+        false
     }
 
     /// Set a flash message that will auto-expire after 3 seconds.

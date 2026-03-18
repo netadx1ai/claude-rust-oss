@@ -176,6 +176,20 @@ impl ToolKind {
             _ => ToolKind::Other,
         }
     }
+
+    /// Unicode icon for this tool type (matching JS version).
+    pub fn icon(&self) -> &'static str {
+        match self {
+            ToolKind::Bash => "⚡",
+            ToolKind::Read => "\u{1F4C4}",   // 📄
+            ToolKind::Edit => "\u{270F}\u{FE0F}", // ✏️
+            ToolKind::Write => "\u{1F4DD}",  // 📝
+            ToolKind::Glob => "\u{1F50D}",   // 🔍
+            ToolKind::Grep => "\u{1F50D}",   // 🔍
+            ToolKind::Agent => "\u{1F916}",  // 🤖
+            ToolKind::Other => "\u{1F527}",  // 🔧
+        }
+    }
 }
 
 /// Maximum lines to show for tool output before truncating.
@@ -588,15 +602,16 @@ impl OutputWidgetBuilder<'_> {
             _ => self.colors.permission,
         };
 
-        // All tools get a bordered box
-        let tl = "\u{250C}"; // ┌
-        let tr = "\u{2510}"; // ┐
-        let bl = "\u{2514}"; // └
-        let br = "\u{2518}"; // ┘
+        // All tools get a rounded bordered box (matching JS version)
+        let tl = "\u{256D}"; // ╭
+        let tr = "\u{256E}"; // ╮
+        let bl = "\u{2570}"; // ╰
+        let br = "\u{256F}"; // ╯
         let h = "\u{2500}";  // ─
         let v = "\u{2502}";  // │
 
-        let label = format!(" {tool_name} ");
+        let icon = kind.icon();
+        let label = format!(" {icon} {tool_name} ");
         let content_line = match kind {
             ToolKind::Bash => format!("$ {description}"),
             ToolKind::Read => format!("Reading: {description}"),

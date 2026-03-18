@@ -4,6 +4,7 @@
 //! from the TypeScript version. It communicates with the core agent via
 //! async channels — it does **not** depend on `claude-core` directly.
 
+pub mod animation;
 pub mod app;
 pub mod autocomplete;
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub mod layout;
 pub mod notify;
 pub mod output;
 pub mod permission;
+pub mod slash;
 pub mod status;
 pub mod theme;
 pub mod transcript;
@@ -24,4 +26,5 @@ pub mod transcript;
 pub use app::{App, AppMode};
 pub use events::{AgentEvent, UiEvent};
 pub use keybindings::{Action, KeybindingContext, KeybindingManager};
+pub use slash::{ControlCommand, SlashCommand, UserMessage};
 pub use theme::{Theme, ThemeColors};
