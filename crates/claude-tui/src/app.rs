@@ -1014,6 +1014,43 @@ impl App {
                         }
                     }
                     let text = self.input.text();
+                    // Intercept local slash commands before sending to agent.
+                    let trimmed = text.trim().to_string();
+                    match trimmed.as_str() {
+                        "/quit" | "/exit" => {
+                            self.should_quit = true;
+                            return;
+                        }
+                        "/help" => {
+                            self.input.clear();
+                            self.output.push(Message::System(
+                                "Claude Code — Keybindings & Commands\n\nSlash Commands:\n  /help          show this help\n  /quit, /exit   exit claude\n  /model         switch active claude model\n  /theme         pick a colour theme\n  /config        open settings overlay\n  /compact       compress conversation history\n  /commit        stage and commit changes with ai message\n  /simplify      review changed code for quality\n  /batch         run a prompt on multiple files\n  /debug         diagnose and fix errors\n\nNavigation:\n  Ctrl+R         fuzzy search history\n  Ctrl+O         open transcript view\n  Ctrl+T         toggle task panel\n  Ctrl+Alt+C     toggle copy mode (text selection)\n  PgUp/PgDn      scroll output\n  Ctrl+C         abort streaming / quit\n  Ctrl+D         quit\n\nInput:\n  Enter          send message\n  Shift+Enter    newline in message\n  Ctrl+E         open external editor\n  Tab            autocomplete slash command\n\nVim mode (when vim_mode enabled):\n  i/a/A/I/o/O    enter insert mode\n  h/l/j/k        movement\n  w/b/e          word movement\n  0/$/^          line movement\n  dd/yy/p/u      delete/yank/paste/undo\n  v              visual mode\n  Esc            exit insert/visual mode".to_string()
+                            ));
+                            return;
+                        }
+                        "/model" => {
+                            self.input.clear();
+                            self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
+                            self.mode = AppMode::ModelPicker;
+                            self.status.mode = AppMode::ModelPicker;
+                            return;
+                        }
+                        "/theme" => {
+                            self.input.clear();
+                            self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
+                            self.mode = AppMode::ThemePicker;
+                            self.status.mode = AppMode::ThemePicker;
+                            return;
+                        }
+                        "/config" => {
+                            self.input.clear();
+                            self.settings = SettingsState::default();
+                            self.mode = AppMode::Settings;
+                            self.status.mode = AppMode::Settings;
+                            return;
+                        }
+                        _ => {}
+                    }
                     if !text.trim().is_empty() {
                         let text = self.input.submit();
                         self.output.push(Message::User(text.clone()));
