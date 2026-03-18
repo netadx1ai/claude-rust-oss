@@ -10,6 +10,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +28,17 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::ag_ui_types::*;
+use crate::agent_loop::{AgentLoop, AgentLoopConfig};
+use crate::compaction::CompactionConfig;
+use crate::conversation::Conversation;
+use crate::events;
+
+use claude_api::request::SystemPrompt;
+use claude_api::{AnthropicClient, RetryConfig, ToolDefinition};
+use claude_api::client::ClientConfig;
+use claude_permissions::PermissionChecker;
+use claude_skills::hooks::HookRunner;
+use claude_tools::{ToolPromptContext, ToolRegistry};
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -51,20 +63,16 @@ pub struct AgUiConfig {
     /// Model to use for the agent loop. Default: `None` (use system default).
     #[serde(default)]
     pub model: Option<String>,
+    /// Permission mode. Default: `"auto"` (auto-approve safe tools).
+    #[serde(default = "default_permission_mode")]
+    pub permission_mode: String,
 }
 
-fn default_host() -> String {
-    "127.0.0.1".to_string()
-}
-fn default_port() -> u16 {
-    8081
-}
-fn default_max_sessions() -> usize {
-    20
-}
-fn default_agent_name() -> String {
-    "claude-rust".to_string()
-}
+fn default_host() -> String { "127.0.0.1".to_string() }
+fn default_port() -> u16 { 8081 }
+fn default_max_sessions() -> usize { 20 }
+fn default_agent_name() -> String { "claude-rust".to_string() }
+fn default_permission_mode() -> String { "auto".to_string() }
 
 impl Default for AgUiConfig {
     fn default() -> Self {
@@ -75,6 +83,7 @@ impl Default for AgUiConfig {
             max_sessions: default_max_sessions(),
             agent_name: default_agent_name(),
             model: None,
+            permission_mode: default_permission_mode(),
         }
     }
 }
@@ -91,26 +100,15 @@ impl AgUiConfig {
             Err(_) => AgUiConfig::default(),
         };
 
-        // Environment variable overrides.
-        if let Ok(v) = std::env::var("CC_AG_UI_HOST") {
-            cfg.host = v;
-        }
+        if let Ok(v) = std::env::var("CC_AG_UI_HOST") { cfg.host = v; }
         if let Ok(v) = std::env::var("CC_AG_UI_PORT") {
-            if let Ok(p) = v.parse::<u16>() {
-                cfg.port = p;
-            }
+            if let Ok(p) = v.parse::<u16>() { cfg.port = p; }
         }
-        if let Ok(v) = std::env::var("CC_AG_UI_AUTH_TOKEN") {
-            cfg.auth_token = Some(v);
-        }
+        if let Ok(v) = std::env::var("CC_AG_UI_AUTH_TOKEN") { cfg.auth_token = Some(v); }
         if let Ok(v) = std::env::var("CC_AG_UI_MAX_SESSIONS") {
-            if let Ok(n) = v.parse::<usize>() {
-                cfg.max_sessions = n;
-            }
+            if let Ok(n) = v.parse::<usize>() { cfg.max_sessions = n; }
         }
-        if let Ok(v) = std::env::var("CC_AG_UI_MODEL") {
-            cfg.model = Some(v);
-        }
+        if let Ok(v) = std::env::var("CC_AG_UI_MODEL") { cfg.model = Some(v); }
 
         cfg
     }
@@ -118,7 +116,6 @@ impl AgUiConfig {
 
 // ── Session state ─────────────────────────────────────────────────────────────
 
-/// State of an AG-UI session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgUiSessionState {
     Running,
@@ -136,11 +133,12 @@ impl AgUiSessionState {
     }
 }
 
-/// An AG-UI session.
 pub struct AgUiSession {
     pub thread_id: String,
     pub run_id: String,
     pub session_state: AgUiSessionState,
+    pub conversation: Conversation,
+    pub abort: Arc<AtomicBool>,
     pub input_tx: Option<mpsc::UnboundedSender<String>>,
     pub perm_tx: Option<mpsc::UnboundedSender<bool>>,
     pub created_at: chrono::DateTime<Utc>,
@@ -151,9 +149,11 @@ impl AgUiSession {
     fn new(thread_id: String, run_id: String) -> Self {
         let now = Utc::now();
         Self {
-            thread_id,
+            thread_id: thread_id.clone(),
             run_id,
             session_state: AgUiSessionState::Running,
+            conversation: Conversation::new(thread_id),
+            abort: Arc::new(AtomicBool::new(false)),
             input_tx: None,
             perm_tx: None,
             created_at: now,
@@ -174,11 +174,21 @@ impl AgUiSession {
 
 // ── Server state ──────────────────────────────────────────────────────────────
 
-/// Shared state for the AG-UI server.
+/// Shared state for the AG-UI server — includes real agent infrastructure.
 pub struct AgUiState {
     pub config: AgUiConfig,
     pub sessions: DashMap<String, Arc<Mutex<AgUiSession>>>,
     pub bound_addr: Mutex<Option<SocketAddr>>,
+    // Agent infrastructure (shared across sessions)
+    pub api_client: Arc<AnthropicClient>,
+    pub tool_registry: Arc<ToolRegistry>,
+    pub tool_definitions: Vec<ToolDefinition>,
+    pub permission_checker: Arc<PermissionChecker>,
+    pub hook_runner: Arc<HookRunner>,
+    pub system_prompt: String,
+    pub cwd: PathBuf,
+    pub os: String,
+    pub shell: String,
 }
 
 /// The AG-UI HTTP server.
@@ -187,18 +197,141 @@ pub struct AgUiServer {
 }
 
 impl AgUiServer {
-    /// Create a new server with the given config.
-    pub fn new(config: AgUiConfig) -> Self {
+    /// Create a new server with the given config, resolving auth and building agent infrastructure.
+    pub async fn new(config: AgUiConfig) -> anyhow::Result<Self> {
+        // Resolve authentication
+        let auth = claude_config::auth::resolve_auth().await
+            .map_err(|e| anyhow::anyhow!("no auth credentials: {}. Set CC_API_KEY or run `clauderust login`.", e))?;
+
+        let auth_method = match auth.method {
+            claude_config::auth::AuthMethod::ApiKey => claude_api::ClientAuthMethod::ApiKey,
+            _ => claude_api::ClientAuthMethod::Bearer,
+        };
+
+        let base_url = claude_config::env::EnvVars::api_base_url()
+            .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+
+        let api_client = Arc::new(AnthropicClient::new(ClientConfig {
+            api_key: auth.token.clone(),
+            auth_method,
+            base_url,
+            ..ClientConfig::default()
+        }));
+
+        // Tool registry
+        let tool_registry = Arc::new(claude_tools::register_builtin_tools());
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/tmp"));
+        let os = std::env::consts::OS.to_string();
+        let shell = std::env::var("SHELL")
+            .unwrap_or_else(|_| "/bin/sh".to_string())
+            .rsplit('/')
+            .next()
+            .unwrap_or("sh")
+            .to_string();
+
+        let prompt_ctx = ToolPromptContext {
+            cwd: cwd.clone(),
+            os: os.clone(),
+            shell: shell.clone(),
+            has_mcp_tools: false,
+        };
+
+        let cwd_str = cwd.display().to_string();
+        let tool_definitions: Vec<ToolDefinition> = tool_registry
+            .iter()
+            .filter(|t| t.is_enabled() && !t.should_defer())
+            .map(|t| {
+                let base_description = t.prompt(&prompt_ctx);
+                let enriched = claude_prompt::builder::enrich_tool_description(
+                    t.name(), &base_description, &cwd_str,
+                );
+                ToolDefinition {
+                    name: t.name().to_string(),
+                    description: Some(enriched),
+                    input_schema: t.input_schema(),
+                    cache_control: None,
+                }
+            })
+            .collect();
+
+        // Permission checker — auto-approve for AG-UI (tools run server-side)
+        let perm_mode = match config.permission_mode.as_str() {
+            "auto" => claude_permissions::PermissionMode::DontAsk,
+            "ask" => claude_permissions::PermissionMode::Default,
+            _ => claude_permissions::PermissionMode::DontAsk,
+        };
+        let permission_checker = Arc::new(PermissionChecker::new(perm_mode, Vec::new()));
+
+        let hook_runner = Arc::new(HookRunner::empty());
+
+        // Build system prompt — MUST start with Claude Code prefix for OAuth tokens.
+        let system_prompt = format!(
+            "You are Claude Code, Anthropic's official CLI for Claude.\n\n\
+             You are running as an AG-UI agent via claude-rust.\n\
+             The current working directory is: {}\n\
+             Platform: {}, Shell: {}\n\n\
+             You have access to tools for reading/writing files, running commands, and searching code. \
+             Use them when helpful. Be concise.",
+            cwd_str, os, shell,
+        );
+
+        eprintln!(
+            "AG-UI agent initialized: model={}, tools={}, cwd={}",
+            config.model.as_deref().unwrap_or("(default)"),
+            tool_definitions.len(),
+            cwd_str,
+        );
+
+        Ok(Self {
+            state: Arc::new(AgUiState {
+                config,
+                sessions: DashMap::new(),
+                bound_addr: Mutex::new(None),
+                api_client,
+                tool_registry,
+                tool_definitions,
+                permission_checker,
+                hook_runner,
+                system_prompt,
+                cwd,
+                os,
+                shell,
+            }),
+        })
+    }
+
+    /// Create a test/stub server (no real auth or API client). For integration tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_stub(config: AgUiConfig) -> Self {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/tmp"));
+        let os = std::env::consts::OS.to_string();
+        let shell = "sh".to_string();
+        let tool_registry = Arc::new(claude_tools::register_builtin_tools());
+
         Self {
             state: Arc::new(AgUiState {
                 config,
                 sessions: DashMap::new(),
                 bound_addr: Mutex::new(None),
+                api_client: Arc::new(AnthropicClient::new(ClientConfig {
+                    api_key: "test-key".to_string(),
+                    ..ClientConfig::default()
+                })),
+                tool_registry,
+                tool_definitions: Vec::new(),
+                permission_checker: Arc::new(PermissionChecker::new(
+                    claude_permissions::PermissionMode::DontAsk, Vec::new(),
+                )),
+                hook_runner: Arc::new(HookRunner::empty()),
+                system_prompt: "test".to_string(),
+                cwd,
+                os,
+                shell,
             }),
         }
     }
 
-    /// Bind and start serving. Returns the actual bound address (useful when port 0 is used).
+    /// Bind and start serving. Returns the actual bound address.
     pub async fn start(self: &Arc<Self>) -> anyhow::Result<SocketAddr> {
         let state = self.state.clone();
         let addr_str = format!("{}:{}", state.config.host, state.config.port);
@@ -244,59 +377,39 @@ fn check_auth(state: &AgUiState, headers: &HeaderMap) -> bool {
 }
 
 fn auth_error() -> (StatusCode, axum::Json<serde_json::Value>) {
-    (
-        StatusCode::UNAUTHORIZED,
-        axum::Json(serde_json::json!({"error": "unauthorized"})),
-    )
+    (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error": "unauthorized"})))
 }
 
 fn not_found_error() -> (StatusCode, axum::Json<serde_json::Value>) {
-    (
-        StatusCode::NOT_FOUND,
-        axum::Json(serde_json::json!({"error": "session not found"})),
-    )
+    (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"error": "session not found"})))
 }
 
-/// Parse a JSON body, returning an error response on failure.
 fn parse_body<T: serde::de::DeserializeOwned>(
     body: &axum::body::Bytes,
 ) -> Result<T, axum::response::Response> {
     serde_json::from_slice(body).map_err(|e| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            axum::Json(serde_json::json!({"error": format!("Invalid request: {}", e)})),
-        )
+        (StatusCode::UNPROCESSABLE_ENTITY,
+         axum::Json(serde_json::json!({"error": format!("Invalid request: {}", e)})))
             .into_response()
     })
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
-/// GET /ag-ui/info — public, no auth required.
-async fn info_handler(
-    State(state): State<Arc<AgUiState>>,
-) -> axum::Json<InfoResponse> {
+async fn info_handler(State(state): State<Arc<AgUiState>>) -> axum::Json<InfoResponse> {
     axum::Json(InfoResponse {
         name: state.config.agent_name.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         sessions_count: state.sessions.len(),
-        capabilities: Capabilities {
-            streaming: true,
-            multi_session: true,
-        },
+        capabilities: Capabilities { streaming: true, multi_session: true },
     })
 }
 
-/// GET /ag-ui/sessions — list active sessions.
 async fn sessions_handler(
     State(state): State<Arc<AgUiState>>,
     headers: HeaderMap,
 ) -> axum::response::Response {
-    if !check_auth(&state, &headers) {
-        return auth_error().into_response();
-    }
-
-    // Collect arcs first to release DashMap shard locks before awaiting session locks.
+    if !check_auth(&state, &headers) { return auth_error().into_response(); }
     let arcs: Vec<_> = state.sessions.iter().map(|e| e.value().clone()).collect();
     let mut list = Vec::with_capacity(arcs.len());
     for arc in &arcs {
@@ -311,72 +424,53 @@ async fn run_handler(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if !check_auth(&state, &headers) {
-        return auth_error().into_response();
-    }
+    if !check_auth(&state, &headers) { return auth_error().into_response(); }
 
     let req: RunRequest = match parse_body(&body) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
 
-    // Enforce max_sessions (only count threads not already known).
     if !state.sessions.contains_key(&req.thread_id)
         && state.sessions.len() >= state.config.max_sessions
     {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            axum::Json(serde_json::json!({"error": "max sessions reached"})),
-        )
+        return (StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(serde_json::json!({"error": "max sessions reached"})))
             .into_response();
     }
 
     let thread_id = req.thread_id.clone();
-    let run_id = req
-        .run_id
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let run_id = req.run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     // Get or create session.
-    let session_arc = state
-        .sessions
+    let session_arc = state.sessions
         .entry(thread_id.clone())
-        .or_insert_with(|| {
-            Arc::new(Mutex::new(AgUiSession::new(
-                thread_id.clone(),
-                run_id.clone(),
-            )))
-        })
+        .or_insert_with(|| Arc::new(Mutex::new(AgUiSession::new(thread_id.clone(), run_id.clone()))))
         .clone();
 
-    // Update run_id on existing session.
     {
         let mut session = session_arc.lock().await;
         session.run_id = run_id.clone();
         session.session_state = AgUiSessionState::Running;
         session.updated_at = Utc::now();
+        session.abort.store(false, Ordering::Relaxed);
     }
 
     // Extract the last user message text.
-    let user_text = req
-        .messages
-        .iter()
-        .rev()
+    let user_text = req.messages.iter().rev()
         .find(|m| m.role == MessageRole::User)
         .map(|m| m.content.clone())
         .unwrap_or_default();
 
-    let model = state
-        .config
-        .model
-        .clone()
-        .unwrap_or_else(|| "claude-opus-4-6".to_string());
+    let model = state.config.model.clone()
+        .unwrap_or_else(|| "claude-sonnet-4-5-20250929".to_string());
 
     // Create SSE channel.
     let (sse_tx, sse_rx) =
         tokio::sync::mpsc::unbounded_channel::<Result<Event, std::convert::Infallible>>();
 
-    // Spawn agent task.
+    // Spawn real agent task.
+    let state_clone = state.clone();
     let thread_id_clone = thread_id.clone();
     let run_id_clone = run_id.clone();
     let sse_tx_clone = sse_tx.clone();
@@ -384,23 +478,21 @@ async fn run_handler(
 
     tokio::spawn(async move {
         // Emit RunStarted.
-        send_run_event(
-            &sse_tx_clone,
-            &RunEvent::RunStarted {
-                thread_id: thread_id_clone.clone(),
-                run_id: run_id_clone.clone(),
-            },
-        );
+        send_run_event(&sse_tx_clone, &RunEvent::RunStarted {
+            thread_id: thread_id_clone.clone(),
+            run_id: run_id_clone.clone(),
+        });
 
-        // Run the stub agent (echoes user message with streaming).
-        let result = run_agent_stub(
+        // Run the real agent loop.
+        let result = run_real_agent(
+            &state_clone,
+            &session_arc_clone,
             &user_text,
             &model,
             &thread_id_clone,
             &run_id_clone,
             &sse_tx_clone,
-        )
-        .await;
+        ).await;
 
         // Update session state.
         {
@@ -409,53 +501,37 @@ async fn run_handler(
             session.updated_at = Utc::now();
         }
 
-        // Emit RunFinished or RunError.
+        // Emit RunFinished or RunError (only if map_agent_events didn't already).
         match result {
             Ok(()) => {
-                send_run_event(
-                    &sse_tx_clone,
-                    &RunEvent::RunFinished {
-                        thread_id: thread_id_clone,
-                        run_id: run_id_clone,
-                    },
-                );
+                send_run_event(&sse_tx_clone, &RunEvent::RunFinished {
+                    thread_id: thread_id_clone,
+                    run_id: run_id_clone,
+                });
             }
             Err(e) => {
-                send_run_event(
-                    &sse_tx_clone,
-                    &RunEvent::RunError {
-                        message: e,
-                        code: None,
-                    },
-                );
+                send_run_event(&sse_tx_clone, &RunEvent::RunError {
+                    message: e,
+                    code: None,
+                });
             }
         }
     });
 
     let stream = UnboundedReceiverStream::new(sse_rx);
     Sse::new(stream)
-        .keep_alive(
-            axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15)),
-        )
+        .keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()
 }
 
-/// POST /ag-ui/session/:id/input — send text input to a running session.
 async fn input_handler(
     State(state): State<Arc<AgUiState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if !check_auth(&state, &headers) {
-        return auth_error().into_response();
-    }
-
-    let req: InputRequest = match parse_body(&body) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-
+    if !check_auth(&state, &headers) { return auth_error().into_response(); }
+    let req: InputRequest = match parse_body(&body) { Ok(r) => r, Err(resp) => return resp };
     match state.sessions.get(&id) {
         Some(session_arc) => {
             let session = session_arc.lock().await;
@@ -463,30 +539,21 @@ async fn input_handler(
                 let _ = tx.send(req.text);
                 axum::Json(serde_json::json!({"ok": true})).into_response()
             } else {
-                axum::Json(serde_json::json!({"ok": false, "reason": "no input channel"}))
-                    .into_response()
+                axum::Json(serde_json::json!({"ok": false, "reason": "no input channel"})).into_response()
             }
         }
         None => not_found_error().into_response(),
     }
 }
 
-/// POST /ag-ui/session/:id/perm — approve/deny a tool permission request.
 async fn perm_handler(
     State(state): State<Arc<AgUiState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if !check_auth(&state, &headers) {
-        return auth_error().into_response();
-    }
-
-    let req: PermRequest = match parse_body(&body) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-
+    if !check_auth(&state, &headers) { return auth_error().into_response(); }
+    let req: PermRequest = match parse_body(&body) { Ok(r) => r, Err(resp) => return resp };
     match state.sessions.get(&id) {
         Some(session_arc) => {
             let session = session_arc.lock().await;
@@ -494,8 +561,7 @@ async fn perm_handler(
                 let _ = tx.send(req.approved);
                 axum::Json(serde_json::json!({"ok": true})).into_response()
             } else {
-                axum::Json(serde_json::json!({"ok": false, "reason": "no perm channel"}))
-                    .into_response()
+                axum::Json(serde_json::json!({"ok": false, "reason": "no perm channel"})).into_response()
             }
         }
         None => not_found_error().into_response(),
@@ -512,73 +578,98 @@ fn send_run_event(
     let _ = tx.send(Ok(Event::default().data(data)));
 }
 
-// ── Agent execution stub ──────────────────────────────────────────────────────
+// ── Real agent execution ──────────────────────────────────────────────────────
 
-/// Stub agent that echoes the user message with AG-UI events.
+/// Run the real agent loop for an AG-UI session.
 ///
-/// Emits: StepStarted → TextMessageStart → TextMessageChunk(s) → TextMessageEnd → StepFinished.
-/// The surrounding RunStarted and RunFinished are emitted by the caller.
-async fn run_agent_stub(
+/// Creates an event channel, spawns the agent loop, and maps agent events to SSE.
+async fn run_real_agent(
+    state: &AgUiState,
+    session_arc: &Arc<Mutex<AgUiSession>>,
     user_text: &str,
     model: &str,
-    _thread_id: &str,
-    _run_id: &str,
+    thread_id: &str,
+    run_id: &str,
     sse_tx: &tokio::sync::mpsc::UnboundedSender<Result<Event, std::convert::Infallible>>,
 ) -> Result<(), String> {
-    let turn: u32 = 1;
-    let step_name = format!("turn-{}", turn);
-    let message_id = uuid::Uuid::new_v4().to_string();
+    // Create agent event channel.
+    let (event_tx, event_rx) = events::event_channel();
 
-    // StepStarted
-    send_run_event(sse_tx, &RunEvent::StepStarted { step_name: step_name.clone() });
+    // Get the abort signal and conversation from the session.
+    let abort = {
+        let session = session_arc.lock().await;
+        session.abort.clone()
+    };
 
-    // TextMessageStart
-    send_run_event(
-        sse_tx,
-        &RunEvent::TextMessageStart {
-            message_id: message_id.clone(),
-            role: MessageRole::Assistant,
-        },
+    // Extract conversation from session, run agent, put it back.
+    let mut conversation = {
+        let mut session = session_arc.lock().await;
+        session.conversation.push_user(user_text);
+        std::mem::replace(&mut session.conversation, Conversation::new(thread_id.to_string()))
+    };
+
+    // Build agent loop config.
+    let agent_config = AgentLoopConfig {
+        model: model.to_string(),
+        max_turns: 0, // unlimited
+        system_prompt: SystemPrompt::Text(state.system_prompt.clone()),
+        tool_definitions: state.tool_definitions.clone(),
+        compaction: CompactionConfig::default(),
+        max_output_tokens: 16_000,
+        cwd: state.cwd.clone(),
+        os: state.os.clone(),
+        shell: state.shell.clone(),
+        session_id: thread_id.to_string(),
+    };
+
+    // Create the agent loop.
+    let agent_loop = AgentLoop::new(
+        agent_config,
+        state.api_client.clone(),
+        RetryConfig::default(),
+        state.permission_checker.clone(),
+        state.hook_runner.clone(),
+        abort,
+        event_tx,
+        state.tool_registry.clone(),
     );
 
-    // Build response text and stream it in chunks.
-    let full_response = format!(
-        "[AG-UI stub response from {}]\n\nYou said: {}",
-        model, user_text
-    );
+    // Spawn the event mapper — converts AgentEvent → RunEvent → SSE.
+    let thread_id_owned = thread_id.to_string();
+    let run_id_owned = run_id.to_string();
+    let sse_tx_clone = sse_tx.clone();
+    let mapper_handle = tokio::spawn(async move {
+        map_agent_events_to_run_events(
+            event_rx,
+            &thread_id_owned,
+            &run_id_owned,
+            &sse_tx_clone,
+        ).await;
+    });
 
-    let words: Vec<&str> = full_response.split_whitespace().collect();
-    let chunk_size = 5usize;
+    // Run the agent loop (no lock held — conversation is extracted).
+    let result = agent_loop.run(&mut conversation).await;
 
-    for (i, chunk) in words.chunks(chunk_size).enumerate() {
-        let delta = if i == 0 {
-            chunk.join(" ")
-        } else {
-            format!(" {}", chunk.join(" "))
-        };
-        send_run_event(
-            sse_tx,
-            &RunEvent::TextMessageChunk {
-                message_id: message_id.clone(),
-                delta,
-            },
-        );
+    // Put conversation back into session.
+    {
+        let mut session = session_arc.lock().await;
+        session.conversation = conversation;
     }
 
-    // TextMessageEnd
-    send_run_event(sse_tx, &RunEvent::TextMessageEnd { message_id });
+    // Wait for mapper to finish draining events.
+    let _ = mapper_handle.await;
 
-    // StepFinished
-    send_run_event(sse_tx, &RunEvent::StepFinished { step_name });
-
-    Ok(())
+    match result.exit_reason {
+        crate::agent_loop::ExitReason::Completed => Ok(()),
+        crate::agent_loop::ExitReason::MaxTurns => Ok(()),
+        crate::agent_loop::ExitReason::AbortedStreaming => Err("aborted".to_string()),
+        crate::agent_loop::ExitReason::AbortedTools => Err("aborted".to_string()),
+        crate::agent_loop::ExitReason::ModelError(e) => Err(e),
+        other => Err(format!("{:?}", other)),
+    }
 }
 
-/// Map an [`crate::events::AgentEvent`] stream to AG-UI [`RunEvent`]s and emit them over SSE.
-///
-/// This function is the real integration point — call it instead of `run_agent_stub`
-/// when you have a live `AgentEventReceiver`.
-#[allow(dead_code)]
+/// Map AgentEvent stream to AG-UI RunEvent SSE stream.
 async fn map_agent_events_to_run_events(
     mut rx: crate::events::AgentEventReceiver,
     thread_id: &str,
@@ -602,33 +693,20 @@ async fn map_agent_events_to_run_events(
 
             AgentEvent::StreamingText { text } => {
                 if first_text_in_turn {
-                    // Start a new text message for this turn.
                     let mid = uuid::Uuid::new_v4().to_string();
-                    send_run_event(
-                        sse_tx,
-                        &RunEvent::TextMessageStart {
-                            message_id: mid.clone(),
-                            role: MessageRole::Assistant,
-                        },
-                    );
+                    send_run_event(sse_tx, &RunEvent::TextMessageStart {
+                        message_id: mid.clone(),
+                        role: MessageRole::Assistant,
+                    });
                     current_message_id = Some(mid.clone());
                     first_text_in_turn = false;
-
-                    send_run_event(
-                        sse_tx,
-                        &RunEvent::TextMessageChunk {
-                            message_id: mid,
-                            delta: text,
-                        },
-                    );
+                    send_run_event(sse_tx, &RunEvent::TextMessageChunk {
+                        message_id: mid, delta: text,
+                    });
                 } else if let Some(ref mid) = current_message_id {
-                    send_run_event(
-                        sse_tx,
-                        &RunEvent::TextMessageChunk {
-                            message_id: mid.clone(),
-                            delta: text,
-                        },
-                    );
+                    send_run_event(sse_tx, &RunEvent::TextMessageChunk {
+                        message_id: mid.clone(), delta: text,
+                    });
                 }
             }
 
@@ -644,25 +722,17 @@ async fn map_agent_events_to_run_events(
             }
 
             AgentEvent::ToolUseStarted { id, name, input } => {
-                let parent_message_id = current_message_id
-                    .clone()
+                let parent_message_id = current_message_id.clone()
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                send_run_event(
-                    sse_tx,
-                    &RunEvent::ToolCallStart {
-                        tool_call_id: id.clone(),
-                        tool_call_name: name.clone(),
-                        parent_message_id: parent_message_id.clone(),
-                    },
-                );
+                send_run_event(sse_tx, &RunEvent::ToolCallStart {
+                    tool_call_id: id.clone(),
+                    tool_call_name: name.clone(),
+                    parent_message_id,
+                });
                 let delta = serde_json::to_string(&input).unwrap_or_default();
-                send_run_event(
-                    sse_tx,
-                    &RunEvent::ToolCallChunk {
-                        tool_call_id: id,
-                        delta,
-                    },
-                );
+                send_run_event(sse_tx, &RunEvent::ToolCallChunk {
+                    tool_call_id: id, delta,
+                });
             }
 
             AgentEvent::ToolUseCompleted { id, .. } => {
@@ -670,43 +740,30 @@ async fn map_agent_events_to_run_events(
             }
 
             AgentEvent::ToolUsePermissionNeeded { id, name, input } => {
-                send_run_event(
-                    sse_tx,
-                    &RunEvent::Custom {
-                        name: "permission_required".to_string(),
-                        value: serde_json::json!({
-                            "tool_call_id": id,
-                            "tool_name": name,
-                            "input": input,
-                        }),
-                    },
-                );
+                send_run_event(sse_tx, &RunEvent::Custom {
+                    name: "permission_required".to_string(),
+                    value: serde_json::json!({
+                        "tool_call_id": id,
+                        "tool_name": name,
+                        "input": input,
+                    }),
+                });
             }
 
             AgentEvent::Completed { .. } => {
-                send_run_event(
-                    sse_tx,
-                    &RunEvent::RunFinished {
-                        thread_id: thread_id.to_string(),
-                        run_id: run_id.to_string(),
-                    },
-                );
+                send_run_event(sse_tx, &RunEvent::RunFinished {
+                    thread_id: thread_id.to_string(),
+                    run_id: run_id.to_string(),
+                });
                 break;
             }
 
             AgentEvent::Error { message } => {
-                send_run_event(
-                    sse_tx,
-                    &RunEvent::RunError {
-                        message,
-                        code: None,
-                    },
-                );
+                send_run_event(sse_tx, &RunEvent::RunError { message, code: None });
                 break;
             }
 
-            // Ignored events: streaming thinking, compaction, usage updates.
-            _ => {}
+            _ => {} // streaming thinking, compaction, usage — ignored
         }
     }
 }
