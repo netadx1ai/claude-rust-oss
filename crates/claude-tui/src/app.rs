@@ -1479,10 +1479,14 @@ impl App {
     /// Pre-compute the output line cache before drawing (needs &mut self).
     fn prepare_output(&mut self, terminal: &Terminal<CrosstermBackend<io::Stdout>>) {
         if let Ok(size) = terminal.size() {
-            let area = Rect::new(0, 0, size.width, size.height);
+            let width = size.width;
+            // Skip if cache is clean and terminal width hasn't changed.
+            if !self.output.is_dirty() && self.output.cached_width == width {
+                return;
+            }
+            let area = Rect::new(0, 0, width, size.height);
             let layout = compute_layout(area, self.input.line_count() + 2);
-            let viewport_width = layout.output.width;
-            self.output.prepare_and_widget(&self.colors, viewport_width);
+            self.output.prepare_and_widget(&self.colors, layout.output.width);
         }
     }
 

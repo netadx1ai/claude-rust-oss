@@ -238,7 +238,7 @@ pub struct OutputState {
     /// Cached wrapped line count (for scroll bounds).
     cached_visual_lines: u32,
     /// Viewport width used for the cached visual line count.
-    cached_width: u16,
+    pub cached_width: u16,
     /// Whether the line cache needs rebuilding.
     dirty: bool,
 }
@@ -262,6 +262,11 @@ impl OutputState {
             cached_width: 0,
             dirty: true,
         }
+    }
+
+    /// Whether the line cache needs rebuilding.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// Advance spinner animation by one tick.
@@ -324,6 +329,7 @@ impl OutputState {
     pub fn toggle_thinking(&mut self, index: usize) {
         if let Some(Message::Thinking { collapsed, .. }) = self.messages.get_mut(index) {
             *collapsed = !*collapsed;
+            self.dirty = true;
         }
     }
 
@@ -827,9 +833,6 @@ impl Widget for OutputWidget<'_> {
         let inner = block.inner(area);
         block.render(area, buf);
 
-        // Use cached lines (rebuilt in OutputState::prepare_and_widget() when dirty).
-        let lines = self.state.line_cache.clone();
-
         // Use pre-computed visual line count from cache.
         let total_visual = self.state.cached_visual_lines;
         let viewport = inner.height as u32;
@@ -838,7 +841,10 @@ impl Widget for OutputWidget<'_> {
         let max_scroll = total_visual.saturating_sub(viewport);
         let scroll = self.state.scroll_offset.min(max_scroll);
 
-        let paragraph = Paragraph::new(lines)
+        // Clone cached lines — ratatui Paragraph::new requires owned Vec<Line>,
+        // no From<&[Line]> impl exists. The cache still saves the expensive
+        // markdown parsing + syntect highlighting; this clone is just memcpy.
+        let paragraph = Paragraph::new(self.state.line_cache.clone())
             .style(Style::default().fg(self.colors.fg))
             .wrap(Wrap { trim: false })
             .scroll((scroll as u16, 0));

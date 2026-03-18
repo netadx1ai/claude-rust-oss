@@ -252,19 +252,10 @@ mod tests {
 pub fn register_builtin_skills() -> SkillRegistry {
     let mut registry = SkillRegistry::new();
 
-    registry.register(builtin::commit_skill());
-    registry.register(builtin::simplify_skill());
-    registry.register(builtin::batch_skill());
-    registry.register(builtin::loop_skill());
-    registry.register(builtin::claude_api_skill());
-    registry.register(builtin::commit_push_pr_skill());
-    registry.register(builtin::init_verifiers_skill());
-    registry.register(builtin::insights_skill());
-    registry.register(builtin::debug_skill());
-    registry.register(builtin::keybindings_help_skill());
-    registry.register(builtin::claude_in_chrome_skill());
-    registry.register(builtin::brief_skill());
-    registry.register(builtin::compact_skill());
+    // Use the single source of truth for builtin skills.
+    for skill in builtin::list_builtin_skills() {
+        registry.register(skill);
+    }
 
     // Register common aliases
     registry.register_alias("ci", "commit");
