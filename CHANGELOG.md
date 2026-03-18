@@ -13,6 +13,11 @@
 - **`/claude-in-chrome` prompt**: CDP connection, selector interaction, screenshot, JS execution, safety rules
 - **`/insights` prompt**: 5 analysis categories (tokens/cost, tools, skills, sessions, project), structured output
 
+### Changed
+- **default model**: switched from Sonnet 4.6 to Sonnet 4.5 (`claude-sonnet-4-5-20250220`)
+- **model picker**: now shows all 6 known models from `known_models()` instead of 3 hardcoded
+- **model persistence**: `/model` and model picker save choice to `~/.claude/settings.json` — persists across sessions
+
 ### Fixed
 - **TUI mouse**: mouse capture OFF by default — native text selection works; Ctrl+Alt+C toggles scroll mode
 - **TUI `toggle_thinking`**: missing dirty flag — collapsing/expanding thinking blocks now redraws correctly

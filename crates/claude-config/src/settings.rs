@@ -810,6 +810,21 @@ impl Settings {
         Ok(Some(settings))
     }
 
+    /// Save just the model preference to the user settings file.
+    ///
+    /// Reads the existing user settings (if any), updates the `model` field,
+    /// and writes back. This avoids needing the full SettingsManager.
+    pub fn save_model_preference(model: &str) -> Result<()> {
+        let path = dirs::settings_file();
+        let mut settings = if path.exists() {
+            Settings::load_from_file(&path)?.unwrap_or_default()
+        } else {
+            Settings::default()
+        };
+        settings.model = Some(model.to_string());
+        settings.save_to_file(&path)
+    }
+
     /// Writes settings to a JSON file (pretty-printed).
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
