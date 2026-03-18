@@ -233,6 +233,14 @@ pub struct OutputState {
     streaming_buf: String,
     /// Current spinner frame for in-progress tools.
     spinner_frame: usize,
+    /// Cached rendered lines — invalidated when `dirty` is true.
+    line_cache: Vec<Line<'static>>,
+    /// Cached wrapped line count (for scroll bounds).
+    cached_visual_lines: u32,
+    /// Viewport width used for the cached visual line count.
+    cached_width: u16,
+    /// Whether the line cache needs rebuilding.
+    dirty: bool,
 }
 
 impl Default for OutputState {
@@ -249,17 +257,26 @@ impl OutputState {
             auto_scroll: true,
             streaming_buf: String::new(),
             spinner_frame: 0,
+            line_cache: Vec::new(),
+            cached_visual_lines: 0,
+            cached_width: 0,
+            dirty: true,
         }
     }
 
     /// Advance spinner animation by one tick.
     pub fn tick_spinner(&mut self) {
         self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
-        // Update any in-progress tool messages.
+        // Update any in-progress tool messages (only mark dirty if found).
+        let mut found = false;
         for msg in &mut self.messages {
             if let Message::ToolProgress { spinner_frame, .. } = msg {
                 *spinner_frame = self.spinner_frame;
+                found = true;
             }
+        }
+        if found {
+            self.dirty = true;
         }
     }
 
@@ -269,6 +286,9 @@ impl OutputState {
         self.scroll_offset = 0;
         self.auto_scroll = true;
         self.streaming_buf.clear();
+        self.dirty = true;
+        self.line_cache.clear();
+        self.cached_visual_lines = 0;
     }
 
     /// Append a complete message.
@@ -282,6 +302,7 @@ impl OutputState {
             }
         }
         self.messages.push(msg);
+        self.dirty = true;
         if self.auto_scroll {
             self.scroll_offset = u32::MAX; // will be clamped in render
         }
@@ -293,6 +314,7 @@ impl OutputState {
             text,
             collapsed: true,
         });
+        self.dirty = true;
         if self.auto_scroll {
             self.scroll_offset = u32::MAX;
         }
@@ -312,6 +334,7 @@ impl OutputState {
             description,
             spinner_frame: self.spinner_frame,
         });
+        self.dirty = true;
         if self.auto_scroll {
             self.scroll_offset = u32::MAX;
         }
@@ -320,6 +343,7 @@ impl OutputState {
     /// Push an inline image message.
     pub fn push_image(&mut self, media_type: String, data: String) {
         self.messages.push(Message::Image { media_type, data });
+        self.dirty = true;
         self.auto_scroll = true;
     }
 
@@ -330,9 +354,9 @@ impl OutputState {
         if let Some(Message::Assistant(s)) = self.messages.last_mut() {
             s.push_str(text);
         } else {
-            self.messages
-                .push(Message::Assistant(self.streaming_buf.clone()));
+            self.messages.push(Message::Assistant(text.to_string()));
         }
+        self.dirty = true;
         if self.auto_scroll {
             self.scroll_offset = u32::MAX;
         }
@@ -341,6 +365,7 @@ impl OutputState {
     /// Mark the current streaming turn as complete.
     pub fn finish_streaming(&mut self) {
         self.streaming_buf.clear();
+        self.dirty = true;
     }
 
     /// Scroll up by `n` lines.
@@ -361,8 +386,25 @@ impl OutputState {
         self.scroll_offset = u32::MAX;
     }
 
-    /// Build the widget for rendering.
-    pub fn widget<'a>(&'a self, colors: &ThemeColors) -> OutputWidget<'a> {
+    /// Rebuild the cached lines if dirty, and return a widget for rendering.
+    ///
+    /// Pass `viewport_width` so the wrapped-line-count cache is updated.
+    pub fn prepare_and_widget<'a>(&'a mut self, colors: &ThemeColors, viewport_width: u16) -> OutputWidget<'a> {
+        if self.dirty {
+            let builder = OutputWidgetBuilder {
+                messages: &self.messages,
+                colors: colors.clone(),
+            };
+            self.line_cache = builder.build_lines();
+            self.dirty = false;
+            // Recompute visual line count.
+            self.cached_visual_lines = wrapped_line_count(&self.line_cache, viewport_width);
+            self.cached_width = viewport_width;
+        } else if self.cached_width != viewport_width && viewport_width > 0 {
+            // Width changed (resize) — recompute visual lines from existing cache.
+            self.cached_visual_lines = wrapped_line_count(&self.line_cache, viewport_width);
+            self.cached_width = viewport_width;
+        }
         OutputWidget {
             state: self,
             colors: colors.clone(),
@@ -370,18 +412,24 @@ impl OutputState {
     }
 }
 
-/// Ratatui widget that renders the output area.
-pub struct OutputWidget<'a> {
-    state: &'a OutputState,
+/// Helper for building lines from messages (used by cache rebuild).
+struct OutputWidgetBuilder<'a> {
+    messages: &'a [Message],
     colors: ThemeColors,
 }
 
-impl OutputWidget<'_> {
+/// Ratatui widget that renders the output area.
+pub struct OutputWidget<'a> {
+    pub state: &'a OutputState,
+    pub colors: ThemeColors,
+}
+
+impl OutputWidgetBuilder<'_> {
     /// Convert all messages into styled ratatui [`Line`]s.
     fn build_lines(&self) -> Vec<Line<'static>> {
         let mut lines: Vec<Line<'static>> = Vec::new();
 
-        for msg in &self.state.messages {
+        for msg in self.messages {
             match msg {
                 Message::User(text) => {
                     lines.push(Line::from(vec![
@@ -779,10 +827,11 @@ impl Widget for OutputWidget<'_> {
         let inner = block.inner(area);
         block.render(area, buf);
 
-        let lines = self.build_lines();
+        // Use cached lines (rebuilt in OutputState::prepare_and_widget() when dirty).
+        let lines = self.state.line_cache.clone();
 
-        // Compute total visual (wrapped) lines to get correct scroll bounds.
-        let total_visual = wrapped_line_count(&lines, inner.width);
+        // Use pre-computed visual line count from cache.
+        let total_visual = self.state.cached_visual_lines;
         let viewport = inner.height as u32;
 
         // Clamp scroll offset.

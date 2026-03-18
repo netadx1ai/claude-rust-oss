@@ -1443,11 +1443,27 @@ impl App {
         let mut events = spawn_event_reader(agent_rx);
 
         // Initial draw.
+        self.prepare_output(&terminal);
         terminal.draw(|f| self.draw(f))?;
 
         while !self.should_quit {
             if let Some(event) = events.recv().await {
                 self.handle_event(event, &mut terminal);
+
+                // Drain any additional queued events before drawing to batch
+                // rapid streaming chunks and avoid per-event redraws.
+                let mut extra = 0;
+                while extra < 64 {
+                    match events.try_recv() {
+                        Ok(evt) => {
+                            self.handle_event(evt, &mut terminal);
+                            extra += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                self.prepare_output(&terminal);
                 terminal.draw(|f| self.draw(f))?;
             } else {
                 // All senders dropped — exit.
@@ -1457,6 +1473,16 @@ impl App {
 
         Self::teardown_terminal(&mut terminal)?;
         Ok(())
+    }
+
+    /// Pre-compute the output line cache before drawing (needs &mut self).
+    fn prepare_output(&mut self, terminal: &Terminal<CrosstermBackend<io::Stdout>>) {
+        if let Ok(size) = terminal.size() {
+            let area = Rect::new(0, 0, size.width, size.height);
+            let layout = compute_layout(area, self.input.line_count() + 2);
+            let viewport_width = layout.output.width;
+            self.output.prepare_and_widget(&self.colors, viewport_width);
+        }
     }
 
     /// Dispatch a single event.
@@ -2461,7 +2487,11 @@ impl App {
         if self.output.messages.is_empty() {
             self.draw_welcome(frame, layout.output);
         } else {
-            let output_widget = self.output.widget(&self.colors);
+            // Lines are pre-cached by prepare_output(); just create the widget wrapper.
+            let output_widget = crate::output::OutputWidget {
+                state: &self.output,
+                colors: self.colors.clone(),
+            };
             frame.render_widget(output_widget, layout.output);
         }
 
