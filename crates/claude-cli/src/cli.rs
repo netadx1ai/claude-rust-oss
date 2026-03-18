@@ -101,6 +101,18 @@ pub enum Command {
         #[arg(long)]
         config: Option<std::path::PathBuf>,
     },
+    /// Start an AG-UI SSE server (Dioxus / assistant-ui compatible).
+    AgUi {
+        /// Port to listen on (default: 8081).
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+        /// Host address to bind (default: 127.0.0.1).
+        #[arg(long)]
+        host: Option<String>,
+        /// Path to ag_ui.toml config file.
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
 }
 
 /// Sub-actions for `claude mcp`.
@@ -447,6 +459,9 @@ async fn dispatch_subcommand(cmd: &Command) -> Result<()> {
         }
         Command::A2a { port, host, config } => {
             commands::a2a::run(*port, host.clone(), config.clone()).await
+        }
+        Command::AgUi { port, host, config } => {
+            commands::ag_ui::run(*port, host.clone(), config.clone()).await
         }
     }
 }

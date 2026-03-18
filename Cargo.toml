@@ -11,6 +11,7 @@ members = [
     "crates/claude-mcp",
     "crates/claude-tui",
     "crates/claude-skills",
+    "crates/claude-ui",
 ]
 
 [workspace.package]
