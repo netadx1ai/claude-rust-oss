@@ -14,21 +14,34 @@ use std::path::PathBuf;
 pub struct EnvVars;
 
 impl EnvVars {
-    // ── CC_* ───────────────────────────────────────────────
+    // ── CC_* / ANTHROPIC_* / CLAUDE_* aliases ──────────────
+    //
+    // Priority: CC_* (clauderust-native) → ANTHROPIC_* (SDK standard) → CLAUDE_*
+    // This matches JS Claude Code behaviour so users with existing env setups
+    // don't need to change anything.
 
-    /// API key (`CC_API_KEY`).
+    /// API key.
+    /// Checks: `CC_API_KEY` → `ANTHROPIC_API_KEY` → `CLAUDE_API_KEY`
     pub fn api_key() -> Option<String> {
         Self::get_non_empty("CC_API_KEY")
+            .or_else(|| Self::get_non_empty("ANTHROPIC_API_KEY"))
+            .or_else(|| Self::get_non_empty("CLAUDE_API_KEY"))
     }
 
-    /// Custom API base URL (`CC_BASE_URL`).
+    /// Custom API base URL.
+    /// Checks: `CC_BASE_URL` → `ANTHROPIC_BASE_URL` → `CLAUDE_BASE_URL`
     pub fn api_base_url() -> Option<String> {
         Self::get_non_empty("CC_BASE_URL")
+            .or_else(|| Self::get_non_empty("ANTHROPIC_BASE_URL"))
+            .or_else(|| Self::get_non_empty("CLAUDE_BASE_URL"))
     }
 
-    /// Model override (`CC_MODEL`).
+    /// Model override.
+    /// Checks: `CC_MODEL` → `ANTHROPIC_MODEL` → `CLAUDE_MODEL`
     pub fn model_override() -> Option<String> {
         Self::get_non_empty("CC_MODEL")
+            .or_else(|| Self::get_non_empty("ANTHROPIC_MODEL"))
+            .or_else(|| Self::get_non_empty("CLAUDE_MODEL"))
     }
 
     /// Small / fast model override (`CC_SMALL_MODEL`).
@@ -152,6 +165,42 @@ impl EnvVars {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_alias_priority() {
+        unsafe {
+            // CC_API_KEY wins over ANTHROPIC_API_KEY
+            std::env::set_var("CC_API_KEY", "cc-key");
+            std::env::set_var("ANTHROPIC_API_KEY", "anthropic-key");
+            assert_eq!(EnvVars::api_key().as_deref(), Some("cc-key"));
+            std::env::remove_var("CC_API_KEY");
+            // ANTHROPIC_API_KEY wins over CLAUDE_API_KEY
+            std::env::set_var("CLAUDE_API_KEY", "claude-key");
+            assert_eq!(EnvVars::api_key().as_deref(), Some("anthropic-key"));
+            std::env::remove_var("ANTHROPIC_API_KEY");
+            // CLAUDE_API_KEY fallback
+            assert_eq!(EnvVars::api_key().as_deref(), Some("claude-key"));
+            std::env::remove_var("CLAUDE_API_KEY");
+        }
+    }
+
+    #[test]
+    fn base_url_alias_priority() {
+        unsafe {
+            std::env::set_var("ANTHROPIC_BASE_URL", "https://api.anthropic.com");
+            assert_eq!(EnvVars::api_base_url().as_deref(), Some("https://api.anthropic.com"));
+            std::env::remove_var("ANTHROPIC_BASE_URL");
+        }
+    }
+
+    #[test]
+    fn model_alias_priority() {
+        unsafe {
+            std::env::set_var("ANTHROPIC_MODEL", "claude-opus-4-6");
+            assert_eq!(EnvVars::model_override().as_deref(), Some("claude-opus-4-6"));
+            std::env::remove_var("ANTHROPIC_MODEL");
+        }
+    }
 
     #[test]
     fn parse_truthy_values() {

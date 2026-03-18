@@ -1,7 +1,8 @@
 //! Subcommand implementations for `claude mcp`, `claude config`, `claude update`,
-//! `claude relay`, `claude replay`, and `claude a2a`.
+//! `claude relay`, `claude replay`, `claude a2a`, and `claude ag-ui`.
 
 pub mod a2a;
+pub mod ag_ui;
 pub mod config;
 pub mod mcp;
 pub mod relay;

@@ -14,6 +14,8 @@
 
 pub mod a2a;
 pub mod a2a_types;
+pub mod ag_ui;
+pub mod ag_ui_types;
 pub mod agent_loop;
 pub mod attachments;
 pub mod compaction;
