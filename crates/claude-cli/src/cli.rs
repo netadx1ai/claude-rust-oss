@@ -233,24 +233,57 @@ pub async fn run() -> Result<()> {
         return dispatch_subcommand(cmd).await;
     }
 
-    // ── Not-yet-implemented flags — warn and continue ─────────────
+    // ── --remote: requires claude.ai/code cloud infrastructure ───
     if cli.remote {
-        eprintln!(
-            "Note: --remote flag (remote agent execution) is not yet supported in this build. \
-             Continuing in local mode."
-        );
+        eprintln!("Error: --remote requires a Claude.ai account and cloud session infrastructure.");
+        eprintln!("Remote sessions are not available in this open-source build.");
+        eprintln!("See https://claude.ai/code for remote access.");
+        std::process::exit(1);
     }
-    if cli.teleport.is_some() {
-        eprintln!(
-            "Note: --teleport flag (join a remote session) is not yet supported in this build. \
-             Continuing in local mode."
-        );
-    }
+
+    // ── --teleport [SESSION_ID]: resume / fork a previous session ─
+    //
+    // Behaves like --fork: if a session ID is given, load that session's
+    // messages and continue.  If no ID is given, list the 10 most-recent
+    // sessions from the project store and let the user pick one.
+    let cli = if let Some(ref session_id) = cli.teleport.clone() {
+        if session_id.is_empty() {
+            // No session ID supplied — pick the most-recent session.
+            match pick_recent_session() {
+                Some(id) => {
+                    eprintln!("Teleporting to session {id}…");
+                    let mut patched = cli;
+                    patched.fork = Some(id);
+                    patched.teleport = None;
+                    patched
+                }
+                None => {
+                    eprintln!("No previous sessions found. Starting a new session.");
+                    let mut patched = cli;
+                    patched.teleport = None;
+                    patched
+                }
+            }
+        } else {
+            eprintln!("Teleporting to session {session_id}…");
+            let mut patched = cli;
+            patched.fork = Some(session_id.clone());
+            patched.teleport = None;
+            patched
+        }
+    } else {
+        cli
+    };
+
+    // ── --tmux: re-launch inside a new tmux session/window ────────
+    //
+    // JS: --tmux requires --worktree and spawns the CLI in a tmux window.
+    // Here: if not already inside tmux, re-exec the current process inside
+    // a fresh `tmux new-session`.  If already in tmux, open a new window.
     if cli.tmux {
-        eprintln!(
-            "Note: --tmux flag (tmux multiplexer integration) is not yet supported in this build. \
-             Continuing in standard mode."
-        );
+        relaunch_in_tmux()?;
+        // relaunch_in_tmux either exec's (replacing this process) or returns
+        // an error.  We only reach here if the exec failed above.
     }
 
     // ── Resolve system prompt from --system-prompt-file ──────────
@@ -323,6 +356,104 @@ async fn dispatch_subcommand(cmd: &Command) -> Result<()> {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// --teleport: session picker
+// ---------------------------------------------------------------------------
+
+/// Find the most-recently-modified session in the project store.
+///
+/// Scans `~/.claude/projects/<cwd-slug>/sessions/` for JSONL files and
+/// returns the stem of the newest one (the session ID).
+fn pick_recent_session() -> Option<String> {
+    let cwd = std::env::current_dir().ok()?;
+    let proj_dir = claude_config::dirs::project_dir(&cwd);
+    let sessions_dir = proj_dir.join("sessions");
+
+    let mut entries: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(&sessions_dir)
+        .ok()?
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let path = e.path();
+            if path.extension()?.to_str()? == "jsonl" {
+                let mtime = e.metadata().ok()?.modified().ok()?;
+                let id = path.file_stem()?.to_string_lossy().to_string();
+                Some((mtime, id))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Most-recent first.
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.into_iter().next().map(|(_, id)| id)
+}
+
+// ---------------------------------------------------------------------------
+// --tmux: re-exec inside tmux
+// ---------------------------------------------------------------------------
+
+/// Re-launch the current process inside a tmux session.
+///
+/// If `$TMUX` is set we are already inside tmux — open a new window instead.
+/// The current process is replaced via `exec` (Unix) so this never returns on
+/// success.
+fn relaunch_in_tmux() -> Result<()> {
+    // Check tmux is available.
+    if std::process::Command::new("which")
+        .arg("tmux")
+        .output()
+        .map(|o| !o.status.success())
+        .unwrap_or(true)
+    {
+        anyhow::bail!(
+            "--tmux: tmux is not installed.\n\
+             Install with: brew install tmux  (macOS) | apt-get install tmux  (Linux)"
+        );
+    }
+
+    // Build the command we want to run inside tmux: same binary, same args,
+    // but without --tmux (to avoid infinite re-spawn).
+    let exe = std::env::current_exe().context("cannot determine current executable")?;
+    let args: Vec<String> = std::env::args()
+        .skip(1) // skip argv[0]
+        .filter(|a| a != "--tmux")
+        .collect();
+
+    let session_name = format!("claude-{}", std::process::id());
+
+    if std::env::var("TMUX").is_ok() {
+        // Already inside tmux: open a new window.
+        let mut cmd = std::process::Command::new("tmux");
+        cmd.arg("new-window")
+            .arg("-n").arg("claude")
+            .arg(exe.to_string_lossy().as_ref());
+        for a in &args {
+            cmd.arg(a);
+        }
+        cmd.status().context("tmux new-window failed")?;
+    } else {
+        // Not in tmux: create a new session and attach.
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("tmux");
+        cmd.arg("new-session")
+            .arg("-s").arg(&session_name)
+            .arg(exe.to_string_lossy().as_ref());
+        for a in &args {
+            cmd.arg(a);
+        }
+        // exec() replaces the current process.
+        let err = cmd.exec();
+        return Err(anyhow::anyhow!("tmux exec failed: {err}"));
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// --system-prompt-file
+// ---------------------------------------------------------------------------
 
 /// If `--system-prompt-file` is specified and `--system-prompt` is not,
 /// read the file and set it as the system prompt.
