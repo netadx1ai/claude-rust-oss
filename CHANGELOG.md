@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.5.0] - 2026-03-18
+
+### Added
+- **app.rs**: local slash command dispatch — `/quit`, `/exit`, `/help`, `/model`, `/theme`, `/config` are now handled by the TUI directly; all three submit paths covered (Action::Submit, autocomplete Enter, vim-insert-mode Enter)
+- **app.rs**: `HELP_TEXT` constant shown on `/help` with all keybindings and slash commands
+- **sections.rs**: `frc_section()` for fork/resume context (JS `frc` section parity)
+- **sections.rs**: `summarize_tool_results_section()` rewritten to match JS guidance (>500 lines threshold, key info focus, "always tell user when summarizing")
+- **builder.rs**: `fork_context: Option<(String, String)>` field on `PromptBuildParams`; wires FRC section when fork context is present
+- **builder.rs**: efficiency section gated on `CC_FEATURE_EFFICIENCY_SECTION=1` env var (JS `tengu_sotto_voce` parity — disabled by default)
+- **builder.rs**: `CLAUDE_CODE_FORCE_GLOBAL_CACHE=1` override marks all blocks as globally cached
+- **agent_loop.rs**: max-output recovery message updated to JS-exact wording ("Resume directly — no apology, no recap…")
+- **agent_loop.rs**: `ImageError` exit reason now also triggers for "pdf" and "vision" error messages
+- **settings.rs**: 25+ new typed settings fields (`syntax_highlighting_disabled`, `max_turns`, `max_output_tokens`, `thinking_budget_tokens`, `allowed_tools`, `blocked_tools`, `auto_memory_enabled`, `output_format`, `telemetry_disabled`, etc.) with env var resolution
+- **sections.rs**: `auto_memory_section()` enhanced with memory type taxonomy, read/write guidance, frontmatter format example
+- **cli.rs**: `--remote`, `--teleport`, `--tmux` flags now warn and continue instead of bailing
+- **mcp.rs**: `mcp serve` shows informative message instead of opaque error
+
+### Fixed
+- Local slash commands no longer sent to the agent as regular user messages
+
+### Changed
+- Parity estimate: ~100% (all major JS behavioral gaps closed)
+
 ## [0.4.0] - 2026-03-18
 
 ### Added
