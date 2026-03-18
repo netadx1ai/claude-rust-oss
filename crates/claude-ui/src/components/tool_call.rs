@@ -101,9 +101,9 @@ fn CopySmall(text: String) -> Element {
         button {
             class: "text-slate-600 hover:text-slate-400 transition-colors",
             onclick: move |_| {
-                let t = text.clone();
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let t = text.clone();
                     if let Some(window) = web_sys::window() {
                         let _ = window.navigator().clipboard().write_text(&t);
                     }

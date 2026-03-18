@@ -1,7 +1,11 @@
+#[allow(unused_imports)]
 use crate::state::{ChatMessage, InstanceConfig, Settings};
 
+#[allow(dead_code)]
 const INSTANCES_KEY: &str = "claude_ui_instances";
+#[allow(dead_code)]
 const SETTINGS_KEY: &str = "claude_ui_settings";
+#[allow(dead_code)]
 const MESSAGES_KEY_PREFIX: &str = "claude_ui_msgs_";
 
 // ── Instances ────────────────────────────────────────────────────────────────

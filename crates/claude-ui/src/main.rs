@@ -1,5 +1,3 @@
-use dioxus::prelude::*;
-
 mod types;
 mod app;
 mod state;

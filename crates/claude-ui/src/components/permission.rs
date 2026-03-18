@@ -72,10 +72,17 @@ pub fn PermissionModal(state: AppState, base_url: String, auth_token: Option<Str
                     }
                     button {
                         class: "flex-1 flex items-center justify-center gap-1.5 py-2.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg font-semibold text-sm transition-colors",
-                        onclick: move |_| {
+                        onclick: move |e| {
+                            e.stop_propagation();
                             state.pending_permission.set(None);
                             state.run_state.set(crate::state::RunState::Running);
-                            // Already handled by backdrop click closure - this button has its own
+                            let tid = state.active_thread_id.read().clone().unwrap_or_default();
+                            let tcid = req.tool_call_id.clone();
+                            let url = base_url.clone();
+                            let tok = auth_token.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let _ = crate::api::send_perm(&url, &tok, &tid, &tcid, false).await;
+                            });
                         },
                         Icon { icon: LdShieldX, width: 16, height: 16 }
                         "Reject"

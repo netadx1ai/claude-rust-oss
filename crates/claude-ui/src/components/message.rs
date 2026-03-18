@@ -84,9 +84,9 @@ fn CopyButton(text: String) -> Element {
         button {
             class: "flex items-center gap-1 mt-2 px-2 py-1 text-xs text-slate-500 hover:text-slate-300 hover:bg-slate-700/50 rounded transition-colors",
             onclick: move |_| {
-                let t = text.clone();
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let t = text.clone();
                     if let Some(window) = web_sys::window() {
                         let nav = window.navigator();
                         let clipboard = nav.clipboard();
