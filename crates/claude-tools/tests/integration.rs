@@ -29,6 +29,7 @@ fn make_context(cwd: &std::path::Path) -> ToolContext {
         mcp_manager: None,
         token_saver: false,
         skill_registry: None,
+        user_question_tx: None,
     }
 }
 

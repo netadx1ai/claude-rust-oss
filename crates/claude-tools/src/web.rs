@@ -34,9 +34,14 @@ impl Tool for WebFetchTool {
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
-        "Fetches a URL and returns the page content as text.\n\
-         Extracts readable text from HTML pages.\n\
-         Blocked from accessing localhost and cloud metadata endpoints."
+        r#"Fetches a URL and returns the page content as text. Extracts readable text from HTML pages.
+
+Usage:
+- Fetches the URL and returns a text representation of the page content
+- HTML pages are converted to readable text with main content extracted
+- Blocked from accessing localhost and cloud metadata endpoints
+- Use this when you need to read documentation, check API responses, or get web content
+- For searching the web, use WebSearch instead"#
             .to_string()
     }
 
@@ -154,9 +159,13 @@ impl Tool for WebSearchTool {
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
-        "Search the web for information.\n\
-         This tool delegates to the server-side search API.\n\
-         Returns search results as text."
+        r#"Search the web for information using a search engine.
+
+Usage:
+- Returns search results with titles, URLs, and snippets
+- Use this when you need to find current information not available in the codebase
+- For reading a specific URL you already know, use WebFetch instead
+- You can optionally filter by allowed_domains to restrict results to specific sites"#
             .to_string()
     }
 

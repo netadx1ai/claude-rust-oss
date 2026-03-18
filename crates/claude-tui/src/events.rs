@@ -42,6 +42,11 @@ pub enum AgentEvent {
         command: Option<String>,
         file_path: Option<String>,
     },
+    /// The AskUserQuestion tool needs user input.
+    UserQuestionRequest {
+        question: String,
+        options: Option<Vec<String>>,
+    },
     /// Token usage / cost update.
     UsageUpdate {
         input_tokens: u64,

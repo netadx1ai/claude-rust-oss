@@ -30,8 +30,19 @@ impl Tool for AskUserQuestionTool {
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
-        "Ask the user a question when you need clarification or input.\n\
-         Can include structured options for the user to choose from."
+        r#"Ask the user a question and wait for their response. Use this ONLY when you genuinely cannot proceed without user input.
+
+When NOT to use this tool:
+- Do NOT ask for confirmation before performing safe, reversible actions (reading files, editing code, running tests)
+- Do NOT ask which approach to take when there is a clearly best option — just do it
+- Do NOT ask clarifying questions that you can resolve by reading the code or documentation
+- Do NOT use this to present a plan for approval — just execute the plan
+
+When to use this tool:
+- The user's request is genuinely ambiguous and could mean very different things
+- You need credentials, API keys, or other secrets the user must provide
+- A destructive or hard-to-reverse action needs explicit confirmation
+- The user explicitly asked you to check with them before proceeding"#
             .to_string()
     }
 
@@ -78,19 +89,36 @@ impl Tool for AskUserQuestionTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
-        // This tool returns a structured request that the host TUI will intercept
-        // to display a prompt to the user and collect their response.
         let question = input["question"].as_str().unwrap_or("").to_string();
         let options = input.get("options").cloned();
 
+        // If we have a user question channel, send the request and wait for the response.
+        if let Some(ref tx) = ctx.user_question_tx {
+            let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+            let request = crate::UserQuestionRequest {
+                question: question.clone(),
+                options: options.clone(),
+                response_tx,
+            };
+            if tx.send(request).is_ok() {
+                // Block until the UI sends back the user's response.
+                match response_rx.await {
+                    Ok(response) => return Ok(ToolResult::Text(response)),
+                    Err(_) => return Ok(ToolResult::Error(
+                        "User question was cancelled".to_string(),
+                    )),
+                }
+            }
+        }
+
+        // Fallback: return JSON request for hosts that don't support the channel.
         let request = serde_json::json!({
             "type": "user_question",
             "question": question,
             "options": options,
         });
-
         Ok(ToolResult::Text(
             serde_json::to_string(&request).unwrap_or_default(),
         ))
