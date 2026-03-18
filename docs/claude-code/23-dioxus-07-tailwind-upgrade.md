@@ -128,9 +128,24 @@ dx serve --port 8090
 
 ---
 
+## E2E Fix Pass
+
+After the upgrade, an e2e browser test (agent-browser + Playwright) found and fixed 5 issues:
+
+| # | Issue | Severity | Fix |
+|---|-------|----------|-----|
+| 001 | Composer didn't call AG-UI backend | Critical | Wired `run_session()` + full SSE event handler |
+| 002 | Mobile sidebar not collapsed by default | Minor | Viewport width check in `use_effect` |
+| 003 | CORS missing on AG-UI server | Critical | `CorsLayer` with `allow_origin(Any)` |
+| 004 | Tailwind CDN config API wrong | Minor | `tailwindcss.config` → `tailwind.config` |
+| 005 | manifest.json returns HTML from dx serve | Cosmetic | Removed `<link rel="manifest">` |
+
+Evidence: `.kiro/specs/e2e-fix-claude-ui/evidence/screenshots/`
+
+---
+
 ## Spec
 
-Full spec artifacts in `.kiro/specs/dioxus-07-upgrade/`:
-- `requirements.md` — 5 user stories with acceptance criteria
-- `design.md` — architecture, migration plan, icon inventory
-- `tasks.md` — 17 tasks, all completed
+Full spec artifacts:
+- `.kiro/specs/dioxus-07-upgrade/` — upgrade spec (requirements, design, tasks)
+- `.kiro/specs/e2e-fix-claude-ui/` — e2e fix spec (issues, evidence)
