@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.11] - 2026-03-19
+
+### Fixed
+- **auth**: reorder credential resolution — keychain oauth before cliproxyapi files (stale token caused 401)
+- **models**: default model changed to `claude-sonnet-4-6` (previous `claude-sonnet-4-5-20250929` didn't exist)
+- **cli**: removed clap `env=CC_MODEL` — empty env var was treated as valid model override
+- **cli**: `resolve_model` now uses `EnvVars::model_override()` with proper empty-string filtering
+- **env**: removed stale `CC_API_KEY`/`CC_BASE_URL`/`CC_MODEL` from `~/.zshrc` and `~/.bash_profile`
+
 ## [0.12.10] - 2026-03-19
 
 ### Added
