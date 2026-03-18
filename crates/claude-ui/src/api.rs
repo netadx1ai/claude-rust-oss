@@ -1,6 +1,24 @@
 use crate::types::{InfoResponse, InputRequest, PermRequest, SessionInfo};
 use anyhow::Result;
 
+/// Build a gloo-net POST request with JSON body and optional Bearer auth.
+pub async fn post_json(
+    url: &str,
+    token: &Option<String>,
+    body_str: String,
+) -> Result<gloo_net::http::Response> {
+    let mut req = gloo_net::http::Request::post(url)
+        .header("Content-Type", "application/json");
+    if let Some(t) = token {
+        req = req.header("Authorization", &format!("Bearer {}", t));
+    }
+    req.body(body_str)
+        .map_err(|e| anyhow::anyhow!("{}", e))?
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e))
+}
+
 pub async fn get_info(base_url: &str, _token: &Option<String>) -> Result<InfoResponse> {
     let url = format!("{}/ag-ui/info", base_url);
     let resp = gloo_net::http::Request::get(&url)
@@ -36,21 +54,8 @@ pub async fn send_input(
     text: &str,
 ) -> Result<()> {
     let url = format!("{}/ag-ui/session/{}/input", base_url, thread_id);
-    let body = InputRequest {
-        text: text.to_string(),
-    };
-    let body_str = serde_json::to_string(&body)?;
-
-    let mut req = gloo_net::http::Request::post(&url)
-        .header("Content-Type", "application/json");
-    if let Some(t) = token {
-        req = req.header("Authorization", &format!("Bearer {}", t));
-    }
-    req.body(body_str)
-        .map_err(|e| anyhow::anyhow!("{}", e))?
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let body_str = serde_json::to_string(&InputRequest { text: text.to_string() })?;
+    post_json(&url, token, body_str).await?;
     Ok(())
 }
 
@@ -62,21 +67,10 @@ pub async fn send_perm(
     approved: bool,
 ) -> Result<()> {
     let url = format!("{}/ag-ui/session/{}/perm", base_url, thread_id);
-    let body = PermRequest {
+    let body_str = serde_json::to_string(&PermRequest {
         approved,
         tool_call_id: tool_call_id.to_string(),
-    };
-    let body_str = serde_json::to_string(&body)?;
-
-    let mut req = gloo_net::http::Request::post(&url)
-        .header("Content-Type", "application/json");
-    if let Some(t) = token {
-        req = req.header("Authorization", &format!("Bearer {}", t));
-    }
-    req.body(body_str)
-        .map_err(|e| anyhow::anyhow!("{}", e))?
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    })?;
+    post_json(&url, token, body_str).await?;
     Ok(())
 }

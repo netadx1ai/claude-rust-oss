@@ -1,3 +1,4 @@
+use crate::api::post_json;
 use crate::types::{AgUiMessage, RunEvent, RunRequest};
 use anyhow::Result;
 
@@ -18,19 +19,7 @@ pub async fn run_session(
     };
 
     let body_str = serde_json::to_string(&body)?;
-
-    let mut req = gloo_net::http::Request::post(&url)
-        .header("Content-Type", "application/json");
-    if let Some(ref t) = token {
-        req = req.header("Authorization", &format!("Bearer {}", t));
-    }
-
-    let resp = req
-        .body(body_str)
-        .map_err(|e| anyhow::anyhow!("{}", e))?
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let resp = post_json(&url, &token, body_str).await?;
 
     // Parse SSE data lines from response text
     let text = resp

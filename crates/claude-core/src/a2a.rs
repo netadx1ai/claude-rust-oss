@@ -100,11 +100,9 @@ impl A2aConfig {
             claude_config::dirs::claude_dir().join("a2a.toml")
         });
 
-        let mut cfg: A2aConfig = if path.exists() {
-            let content = std::fs::read_to_string(&path).unwrap_or_default();
-            toml::from_str(&content).unwrap_or_default()
-        } else {
-            A2aConfig::default()
+        let mut cfg: A2aConfig = match std::fs::read_to_string(&path) {
+            Ok(content) => toml::from_str(&content).unwrap_or_default(),
+            Err(_) => A2aConfig::default(),
         };
 
         // Environment variable overrides.
@@ -235,7 +233,7 @@ fn check_auth(state: &A2aState, headers: &HeaderMap) -> bool {
         Some(token) => headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s == format!("Bearer {}", token))
+            .map(|s| s.strip_prefix("Bearer ").map(|t| t == token).unwrap_or(false))
             .unwrap_or(false),
     }
 }

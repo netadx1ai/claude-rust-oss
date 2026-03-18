@@ -26,7 +26,6 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::ag_ui_types::*;
-use crate::conversation::Conversation;
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -86,11 +85,9 @@ impl AgUiConfig {
             claude_config::dirs::claude_dir().join("ag_ui.toml")
         });
 
-        let mut cfg: AgUiConfig = if path.exists() {
-            let content = std::fs::read_to_string(&path).unwrap_or_default();
-            toml::from_str(&content).unwrap_or_default()
-        } else {
-            AgUiConfig::default()
+        let mut cfg: AgUiConfig = match std::fs::read_to_string(&path) {
+            Ok(content) => toml::from_str(&content).unwrap_or_default(),
+            Err(_) => AgUiConfig::default(),
         };
 
         // Environment variable overrides.
@@ -234,7 +231,7 @@ fn check_auth(state: &AgUiState, headers: &HeaderMap) -> bool {
         Some(token) => headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s == format!("Bearer {}", token))
+            .map(|s| s.strip_prefix("Bearer ").map(|t| t == token).unwrap_or(false))
             .unwrap_or(false),
     }
 }
@@ -251,6 +248,19 @@ fn not_found_error() -> (StatusCode, axum::Json<serde_json::Value>) {
         StatusCode::NOT_FOUND,
         axum::Json(serde_json::json!({"error": "session not found"})),
     )
+}
+
+/// Parse a JSON body, returning an error response on failure.
+fn parse_body<T: serde::de::DeserializeOwned>(
+    body: &axum::body::Bytes,
+) -> Result<T, axum::response::Response> {
+    serde_json::from_slice(body).map_err(|e| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(serde_json::json!({"error": format!("Invalid request: {}", e)})),
+        )
+            .into_response()
+    })
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -279,11 +289,11 @@ async fn sessions_handler(
         return auth_error().into_response();
     }
 
-    let mut list: Vec<SessionInfo> = Vec::new();
-    for entry in state.sessions.iter() {
-        if let Ok(session) = entry.value().try_lock() {
-            list.push(session.to_info());
-        }
+    // Collect arcs first to release DashMap shard locks before awaiting session locks.
+    let arcs: Vec<_> = state.sessions.iter().map(|e| e.value().clone()).collect();
+    let mut list = Vec::with_capacity(arcs.len());
+    for arc in &arcs {
+        list.push(arc.lock().await.to_info());
     }
     axum::Json(list).into_response()
 }
@@ -298,16 +308,21 @@ async fn run_handler(
         return auth_error().into_response();
     }
 
-    let req: RunRequest = match serde_json::from_slice(&body) {
+    let req: RunRequest = match parse_body(&body) {
         Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({"error": format!("Invalid request: {}", e)})),
-            )
-                .into_response();
-        }
+        Err(resp) => return resp,
     };
+
+    // Enforce max_sessions (only count threads not already known).
+    if !state.sessions.contains_key(&req.thread_id)
+        && state.sessions.len() >= state.config.max_sessions
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({"error": "max sessions reached"})),
+        )
+            .into_response();
+    }
 
     let thread_id = req.thread_id.clone();
     let run_id = req
@@ -429,15 +444,9 @@ async fn input_handler(
         return auth_error().into_response();
     }
 
-    let req: InputRequest = match serde_json::from_slice(&body) {
+    let req: InputRequest = match parse_body(&body) {
         Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({"error": format!("Invalid request: {}", e)})),
-            )
-                .into_response();
-        }
+        Err(resp) => return resp,
     };
 
     match state.sessions.get(&id) {
@@ -466,15 +475,9 @@ async fn perm_handler(
         return auth_error().into_response();
     }
 
-    let req: PermRequest = match serde_json::from_slice(&body) {
+    let req: PermRequest = match parse_body(&body) {
         Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({"error": format!("Invalid request: {}", e)})),
-            )
-                .into_response();
-        }
+        Err(resp) => return resp,
     };
 
     match state.sessions.get(&id) {
