@@ -37,6 +37,44 @@ use crate::{
     theme::{Theme, ThemeColors},
 };
 
+/// Help text shown when the user types `/help`.
+const HELP_TEXT: &str = "Claude Code — Keybindings & Commands\n\n\
+Slash Commands:\n\
+  /help          show this help\n\
+  /quit, /exit   exit claude\n\
+  /model         switch active claude model\n\
+  /theme         pick a colour theme\n\
+  /config        open settings overlay\n\
+  /compact       compress conversation history\n\
+  /commit        stage and commit changes with ai message\n\
+  /simplify      review changed code for quality\n\
+  /batch         run a prompt on multiple files\n\
+  /debug         diagnose and fix errors\n\
+\n\
+Navigation:\n\
+  Ctrl+R         fuzzy search history\n\
+  Ctrl+O         open transcript view\n\
+  Ctrl+T         toggle task panel\n\
+  Ctrl+Alt+C     toggle copy mode (text selection)\n\
+  PgUp/PgDn      scroll output\n\
+  Ctrl+C         abort streaming / quit\n\
+  Ctrl+D         quit\n\
+\n\
+Input:\n\
+  Enter          send message\n\
+  Shift+Enter    newline in message\n\
+  Ctrl+E         open external editor\n\
+  Tab            autocomplete slash command\n\
+\n\
+Vim mode (when vim_mode enabled):\n\
+  i/a/A/I/o/O    enter insert mode\n\
+  h/l/j/k        movement\n\
+  w/b/e          word movement\n\
+  0/$/^          line movement\n\
+  dd/yy/p/u      delete/yank/paste/undo\n\
+  v              visual mode\n\
+  Esc            exit insert/visual mode";
+
 /// Application mode — determines which UI element has focus and how keys are
 /// dispatched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1023,9 +1061,7 @@ impl App {
                         }
                         "/help" => {
                             self.input.clear();
-                            self.output.push(Message::System(
-                                "Claude Code — Keybindings & Commands\n\nSlash Commands:\n  /help          show this help\n  /quit, /exit   exit claude\n  /model         switch active claude model\n  /theme         pick a colour theme\n  /config        open settings overlay\n  /compact       compress conversation history\n  /commit        stage and commit changes with ai message\n  /simplify      review changed code for quality\n  /batch         run a prompt on multiple files\n  /debug         diagnose and fix errors\n\nNavigation:\n  Ctrl+R         fuzzy search history\n  Ctrl+O         open transcript view\n  Ctrl+T         toggle task panel\n  Ctrl+Alt+C     toggle copy mode (text selection)\n  PgUp/PgDn      scroll output\n  Ctrl+C         abort streaming / quit\n  Ctrl+D         quit\n\nInput:\n  Enter          send message\n  Shift+Enter    newline in message\n  Ctrl+E         open external editor\n  Tab            autocomplete slash command\n\nVim mode (when vim_mode enabled):\n  i/a/A/I/o/O    enter insert mode\n  h/l/j/k        movement\n  w/b/e          word movement\n  0/$/^          line movement\n  dd/yy/p/u      delete/yank/paste/undo\n  v              visual mode\n  Esc            exit insert/visual mode".to_string()
-                            ));
+                            self.output.push(Message::System(HELP_TEXT.to_string()));
                             return;
                         }
                         "/model" => {
@@ -1612,8 +1648,41 @@ impl App {
             }
             AppMode::Autocomplete => {
                 if let Some(text) = self.input.handle_key(key) {
-                    // User submitted - close autocomplete and send.
+                    // User submitted - close autocomplete first.
                     self.autocomplete = None;
+                    // Intercept local slash commands (same as Action::Submit path).
+                    match text.trim() {
+                        "/quit" | "/exit" => { self.should_quit = true; return; }
+                        "/model" => {
+                            self.input.clear();
+                            self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
+                            self.mode = AppMode::ModelPicker;
+                            self.status.mode = AppMode::ModelPicker;
+                            return;
+                        }
+                        "/theme" => {
+                            self.input.clear();
+                            self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
+                            self.mode = AppMode::ThemePicker;
+                            self.status.mode = AppMode::ThemePicker;
+                            return;
+                        }
+                        "/config" => {
+                            self.input.clear();
+                            self.settings = SettingsState::default();
+                            self.mode = AppMode::Settings;
+                            self.status.mode = AppMode::Settings;
+                            return;
+                        }
+                        "/help" => {
+                            self.input.clear();
+                            self.output.push(Message::System(HELP_TEXT.to_string()));
+                            self.mode = AppMode::Input;
+                            self.status.mode = AppMode::Input;
+                            return;
+                        }
+                        _ => {}
+                    }
                     self.mode = AppMode::Streaming;
                     self.status.mode = AppMode::Streaming;
                     self.output.push(Message::User(text.clone()));
