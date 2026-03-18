@@ -73,7 +73,7 @@ pub async fn run(config: RemoteViewerConfig) -> Result<()> {
     );
 
     // -- 2. Set up TUI channels ----------------------------------------------
-    let (user_tx, user_rx) = mpsc::unbounded_channel::<String>();
+    let (user_tx, user_rx) = mpsc::unbounded_channel::<claude_tui::slash::UserMessage>();
     let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
     let (perm_tx, perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
 
@@ -397,7 +397,8 @@ fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
         CoreAgentEvent::TurnStarted { .. }
         | CoreAgentEvent::StreamingThinking { .. }
         | CoreAgentEvent::Compacting
-        | CoreAgentEvent::CompactionDone => None,
+        | CoreAgentEvent::CompactionDone
+        | CoreAgentEvent::UserQuestionNeeded { .. } => None,
     }
 }
 
@@ -405,18 +406,22 @@ fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
 // Input forwarder
 // ---------------------------------------------------------------------------
 
-/// Reads user text from `user_rx` and POSTs each message to the relay server's
-/// `/v1/session/{id}/input` endpoint.
+/// Reads user messages from `user_rx` and POSTs each prompt to the relay
+/// server's `/v1/session/{id}/input` endpoint. Control commands are ignored.
 async fn input_forwarder(
     http_base: String,
     session_id: String,
     auth_token: Option<String>,
-    mut user_rx: mpsc::UnboundedReceiver<String>,
+    mut user_rx: mpsc::UnboundedReceiver<claude_tui::slash::UserMessage>,
 ) {
     let client = reqwest::Client::new();
     let url = format!("{http_base}/v1/session/{session_id}/input");
 
-    while let Some(text) = user_rx.recv().await {
+    while let Some(msg) = user_rx.recv().await {
+        let text = match msg {
+            claude_tui::slash::UserMessage::Prompt(t) => t,
+            claude_tui::slash::UserMessage::Control(_) => continue,
+        };
         let body = serde_json::json!({ "text": text });
         let mut req = client.post(&url).json(&body);
         if let Some(ref token) = auth_token {

@@ -118,6 +118,8 @@ pub struct AgentLoop {
     tool_registry: Arc<ToolRegistry>,
     /// Agent spawner for the Agent tool (sub-agent support).
     agent_spawner: Option<Arc<dyn claude_tools::agent::AgentSpawner>>,
+    /// Channel for AskUserQuestion tool to request user input.
+    user_question_tx: Option<tokio::sync::mpsc::UnboundedSender<claude_tools::UserQuestionRequest>>,
 }
 
 impl AgentLoop {
@@ -142,7 +144,17 @@ impl AgentLoop {
             event_tx,
             tool_registry,
             agent_spawner: None,
+            user_question_tx: None,
         }
+    }
+
+    /// Set the user question channel for AskUserQuestion support.
+    pub fn with_user_question_tx(
+        mut self,
+        tx: tokio::sync::mpsc::UnboundedSender<claude_tools::UserQuestionRequest>,
+    ) -> Self {
+        self.user_question_tx = Some(tx);
+        self
     }
 
     /// Set the agent spawner for sub-agent support.
@@ -623,6 +635,7 @@ impl AgentLoop {
             token_saver: false,
             mcp_manager: None,
             skill_registry: None,
+            user_question_tx: self.user_question_tx.clone(),
         }
     }
 

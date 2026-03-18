@@ -187,9 +187,11 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     // user_tx  -> user_rx   : user text from TUI to agent task
     // tui_tx   -> tui_rx    : TuiAgentEvent from agent task to TUI
     // perm_tx  -> _perm_rx  : permission responses from TUI to agent
+    // uq_tx    -> uq_rx     : user question requests from AskUserQuestion tool to TUI
     let (user_tx, mut user_rx) = mpsc::unbounded_channel::<UserMessage>();
     let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
     let (perm_tx, mut perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
+    let (uq_tx, mut uq_rx) = mpsc::unbounded_channel::<claude_tools::UserQuestionRequest>();
 
     // -- 12b. Remote relay setup (--remote) ----------------------------------
     //
@@ -370,6 +372,39 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
         }
     });
 
+    // -- 15c. Forward user question requests to TUI and collect answers ------
+    //
+    // uq_rx receives UserQuestionRequest from the AskUserQuestion tool (which
+    // blocks on the oneshot). We forward the question to the TUI, then create
+    // a temporary user_rx listener to capture the answer. The answer arrives
+    // from the TUI as a UserMessage::Prompt with "__user_question_answer:" prefix.
+    //
+    // We share a pending-response slot between this task and the agent task so
+    // that when the agent task sees a __user_question_answer: message, it can
+    // route it to the correct oneshot sender.
+    let pending_question_response: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+    let uq_tui_tx = tui_tx.clone();
+    let uq_pending = pending_question_response.clone();
+    tokio::spawn(async move {
+        while let Some(req) = uq_rx.recv().await {
+            tracing::info!(question = %req.question, "forwarding user question to TUI");
+            // Store the response sender.
+            *uq_pending.lock().await = Some(req.response_tx);
+            // Forward to TUI.
+            let _ = uq_tui_tx.send(TuiAgentEvent::UserQuestionRequest {
+                question: req.question,
+                options: req.options.and_then(|opts| {
+                    opts.as_array().map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                }),
+            });
+        }
+    });
+
     // -- 16. Spawn the agent task --------------------------------------------
     //
     // For each user message we create a fresh AgentLoop + event channel pair,
@@ -377,6 +412,8 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     let agent_client = api_client.clone();
     let agent_abort = abort.clone();
     let remote_session_id_for_task = remote_session_id.clone();
+    let agent_uq_tx = uq_tx;
+    let agent_pending_question = pending_question_response;
     // relay_tee_tx is cloned into each per-turn bridge task so it can forward
     // agent events to the relay broadcast channel.
     let relay_tee_tx_for_task = relay_tee_tx;
@@ -471,6 +508,14 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
 
             // Handle control commands that mutate agent-side state.
             let user_text = match user_msg {
+                UserMessage::Prompt(ref text) if text.starts_with("__user_question_answer:") => {
+                    // Route the answer to the pending AskUserQuestion oneshot.
+                    let answer = text.trim_start_matches("__user_question_answer:").to_string();
+                    if let Some(sender) = agent_pending_question.lock().await.take() {
+                        let _ = sender.send(answer);
+                    }
+                    continue; // Don't process as a regular user message.
+                }
                 UserMessage::Prompt(text) => text,
                 UserMessage::Control(ctrl) => {
                     match ctrl {
@@ -607,7 +652,8 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                 agent_abort.clone(),
                 core_event_tx,
                 tool_registry.clone(),
-            );
+            )
+            .with_user_question_tx(agent_uq_tx.clone());
 
             // Spawn a bridge task that forwards core AgentEvents to TUI events
             // and (in remote mode) also tees them to the relay broadcast channel.
@@ -675,6 +721,18 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                             cost_usd: 0.0,
                         },
                         AgentEvent::Error { message } => TuiAgentEvent::Error(message),
+                        AgentEvent::UserQuestionNeeded { question, options } => {
+                            TuiAgentEvent::UserQuestionRequest {
+                                question,
+                                options: options.and_then(|v| {
+                                    v.as_array().map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|item| item.as_str().map(String::from))
+                                            .collect()
+                                    })
+                                }),
+                            }
+                        }
                         // Events that don't need TUI forwarding.
                         AgentEvent::TurnStarted { .. }
                         | AgentEvent::TurnCompleted { .. }

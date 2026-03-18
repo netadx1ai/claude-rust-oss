@@ -28,10 +28,12 @@ impl Tool for GlobTool {
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
-        "Fast file pattern matching tool.\n\
-         Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\".\n\
-         Returns matching file paths sorted by modification time (newest first).\n\
-         Capped at 100 results."
+        r#"- Fast file pattern matching tool that works with any codebase size
+- Supports glob patterns like "**/*.js" or "src/**/*.ts"
+- Returns matching file paths sorted by modification time
+- Use this tool when you need to find files by name patterns
+- When you are doing an open ended search that may require multiple rounds of globbing and grepping, use the Agent tool instead
+- You can call multiple tools in a single response. It is always better to speculatively perform multiple searches in parallel if they are potentially useful."#
             .to_string()
     }
 
@@ -143,6 +145,7 @@ mod tests {
             mcp_manager: None,
             token_saver: false,
             skill_registry: None,
+            user_question_tx: None,
         }
     }
 

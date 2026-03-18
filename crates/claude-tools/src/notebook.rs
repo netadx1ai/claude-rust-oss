@@ -23,9 +23,14 @@ impl Tool for NotebookEditTool {
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
-        "Edit Jupyter notebook (.ipynb) files.\n\
-         Operations: replace cell content, insert new cell, delete cell.\n\
-         Uses cell_id (0-based index), cell_type, and new_source."
+        r#"Edit Jupyter notebook (.ipynb) files.
+
+Usage:
+- Operations: replace cell content, insert new cell, delete cell
+- Uses cell_id (0-based cell index), cell_type (code/markdown/raw), and new_source
+- ALWAYS read the notebook first using the Read tool before editing
+- When replacing a cell, provide the complete new content — partial updates are not supported
+- Use the Read tool to check current cell contents and indices before editing"#
             .to_string()
     }
 

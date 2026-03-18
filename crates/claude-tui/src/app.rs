@@ -70,6 +70,8 @@ pub enum AppMode {
     Transcript,
     /// Tab completion / autocomplete popup.
     Autocomplete,
+    /// AskUserQuestion dialog — waiting for user to answer.
+    UserQuestionPrompt,
 }
 
 /// Channel type for sending user messages to the agent layer.
@@ -649,6 +651,8 @@ pub struct App {
     /// Each entry is `(command, description)`, e.g. `("/commit", "stage and commit")`.
     /// Populated by `set_skill_items()` after construction.
     skill_items: Vec<(String, String)>,
+    /// User question prompt state: (question_text, user_input_buffer).
+    pub user_question: Option<(String, String)>,
     /// Whether mouse capture is temporarily disabled for text selection.
     copy_mode: bool,
     /// Abort flag shared with the agent task; set to `true` to interrupt streaming.
@@ -728,6 +732,7 @@ impl App {
             session_info: String::new(),
             last_ctrl_c: None,
             skill_items: Vec::new(),
+            user_question: None,
             copy_mode: true,
             abort_flag,
             last_agent_event: None,
@@ -1585,6 +1590,7 @@ impl App {
             AppMode::DiffDialog => KeybindingContext::DiffDialog,
             AppMode::Transcript => KeybindingContext::Transcript,
             AppMode::Autocomplete => KeybindingContext::Autocomplete,
+            AppMode::UserQuestionPrompt => KeybindingContext::Input, // reuse input keybindings
         }
     }
 
@@ -1774,6 +1780,35 @@ impl App {
                         };
                         self.resolve_permission(response);
                     }
+                    return;
+                }
+
+                // ── User Question actions ─────────────────────────
+                Action::Submit if self.mode == AppMode::UserQuestionPrompt => {
+                    let text = self.input.text();
+                    if !text.trim().is_empty() {
+                        let answer = self.input.submit();
+                        self.output.push(Message::User(answer.clone()));
+                        // Send the answer back via permission_tx with a special prefix.
+                        let _ = self.permission_tx.send((
+                            "user_question".to_string(),
+                            PermissionResponse::AllowOnce, // unused, answer is in tool_id
+                        ));
+                        // Also send the answer text through the user channel.
+                        let _ = self.user_tx.send(UserMessage::Prompt(
+                            format!("__user_question_answer:{}", answer),
+                        ));
+                        self.user_question = None;
+                        self.mode = AppMode::Streaming;
+                        self.status.mode = AppMode::Streaming;
+                    }
+                    return;
+                }
+                Action::Cancel if self.mode == AppMode::UserQuestionPrompt => {
+                    // Esc cancels the question.
+                    self.user_question = None;
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
                     return;
                 }
 
@@ -2352,6 +2387,11 @@ impl App {
                     }
                 }
             }
+            AppMode::UserQuestionPrompt => {
+                // Delegate all keys to the input widget — the Submit/Cancel
+                // actions are already handled in handle_key above.
+                self.input.handle_key(key);
+            }
             _ => {}
         }
     }
@@ -2506,6 +2546,15 @@ impl App {
             }
             AgentEvent::Image { media_type, data } => {
                 self.output.push(Message::Image { media_type, data });
+            }
+            AgentEvent::UserQuestionRequest { question, options: _ } => {
+                // Show the question as assistant text and switch to input mode
+                // so the user can type a response. The user's next message will
+                // be the answer to the question.
+                self.output.push(Message::System(format!("Question: {question}")));
+                self.user_question = Some((question, String::new()));
+                self.mode = AppMode::UserQuestionPrompt;
+                self.status.mode = AppMode::UserQuestionPrompt;
             }
             AgentEvent::DiffResponse(_) => { /* sent from TUI → agent; no-op on receive */ }
         }

@@ -273,6 +273,7 @@ impl Widget for StatusWidget<'_> {
             AppMode::TodoPanel => " [TODOS]",
             AppMode::Transcript => " [TRANSCRIPT]",
             AppMode::Autocomplete => "",
+            AppMode::UserQuestionPrompt => " [QUESTION]",
         };
 
         if !mode_str.is_empty() {

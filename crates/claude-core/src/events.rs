@@ -67,6 +67,16 @@ pub enum AgentEvent {
         input: Value,
     },
 
+    /// The AskUserQuestion tool needs user input.
+    /// The UI should display the question and send the response back
+    /// via the user_question channel.
+    UserQuestionNeeded {
+        /// The question to display.
+        question: String,
+        /// Optional structured choices (serialized JSON).
+        options: Option<Value>,
+    },
+
     /// A turn has completed (model response fully processed).
     TurnCompleted {
         /// The 1-based turn number.

@@ -57,6 +57,7 @@ async fn serve() -> Result<()> {
         token_saver: false,
         mcp_manager: None,
         skill_registry: None,
+        user_question_tx: None,
     };
 
     let stdin = tokio::io::stdin();

@@ -241,6 +241,21 @@ pub struct ToolContext {
     pub mcp_manager: Option<Arc<McpManager>>,
     /// Optional skill registry for SkillTool direct execution.
     pub skill_registry: Option<Arc<SkillRegistry>>,
+    /// Channel for AskUserQuestion tool to request user input.
+    /// The tool sends (question_text, oneshot_sender) and blocks until
+    /// the UI responds with the user's answer via the oneshot.
+    pub user_question_tx: Option<tokio::sync::mpsc::UnboundedSender<UserQuestionRequest>>,
+}
+
+/// A request from the AskUserQuestion tool to the UI layer.
+#[derive(Debug)]
+pub struct UserQuestionRequest {
+    /// The question to display.
+    pub question: String,
+    /// Optional structured choices (the raw JSON value from the tool input).
+    pub options: Option<serde_json::Value>,
+    /// Oneshot channel to send the user's response back.
+    pub response_tx: tokio::sync::oneshot::Sender<String>,
 }
 
 impl std::fmt::Debug for ToolContext {

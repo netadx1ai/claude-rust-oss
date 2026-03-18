@@ -41,7 +41,7 @@ pub async fn run(session_id: String, speed: f32) -> Result<()> {
     }
 
     // Set up TUI.
-    let (user_tx, _user_rx) = mpsc::unbounded_channel::<String>();
+    let (user_tx, _user_rx) = mpsc::unbounded_channel::<claude_tui::slash::UserMessage>();
     let (perm_tx, _perm_rx) =
         mpsc::unbounded_channel::<(String, claude_tui::permission::PermissionResponse)>();
     let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
@@ -164,6 +164,7 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Compacting
         | AgentEvent::CompactionDone
-        | AgentEvent::StreamingThinking { .. } => None,
+        | AgentEvent::StreamingThinking { .. }
+        | AgentEvent::UserQuestionNeeded { .. } => None,
     }
 }
