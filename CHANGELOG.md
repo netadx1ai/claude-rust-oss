@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.12.9] - 2026-03-19
+
+### Added
+- **ag-ui**: `POST /session/:id/abort` endpoint — abort running sessions
+- **ag-ui**: `DELETE /session/:id` endpoint — remove sessions
+- **ag-ui**: forward thinking, usage, compaction events as custom sse events
+- **ag-ui**: include tool result text + error flag in `ToolCallEnd`
+- **claude-ui**: markdown rendering via pulldown-cmark + highlight.js (100+ languages)
+- **claude-ui**: 7 new components — command palette, settings, thinking, diff viewer, toast, search, markdown
+- **claude-ui**: slash command autocomplete (11 commands: /clear, /model, /theme, /cost, /help, etc.)
+- **claude-ui**: settings panel — dark/light theme, model override, effort level, toggles
+- **claude-ui**: auto-scroll with scroll lock detection + scroll-to-bottom button
+- **claude-ui**: abort/cancel button for running requests
+- **claude-ui**: tool result display with error states + diff rendering for edit/write tools
+- **claude-ui**: token usage + cost display in status bar
+- **claude-ui**: thinking/reasoning block (collapsible, streaming)
+- **claude-ui**: message search (ctrl+f) with match highlighting
+- **claude-ui**: toast notifications (auto-dismiss 5s)
+- **claude-ui**: conversation export to clipboard
+- **claude-ui**: copy button on assistant messages + code blocks
+- **claude-ui**: localstorage persistence for messages, settings, theme
+- **claude-ui**: global keyboard shortcuts (ctrl+k palette, ctrl+f search, escape close)
+- **claude-ui**: accessibility — aria labels, focus management, skip links, focus-visible
+
+### Changed
+- **claude-ui**: 2,784 lines (from 1,076) across 17 source files
+- **claude-ui**: light/dark theme toggle with css overrides
+- **claude-ui**: instance delete + token password field in sidebar
+- **claude-ui**: session auto-fetch, refresh, delete
+
 ## [0.12.8] - 2026-03-19
 
 ### Added

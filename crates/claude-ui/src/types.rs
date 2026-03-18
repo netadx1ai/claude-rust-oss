@@ -19,7 +19,13 @@ pub enum RunEvent {
         parent_message_id: String,
     },
     ToolCallChunk  { tool_call_id: String, delta: String },
-    ToolCallEnd    { tool_call_id: String },
+    ToolCallEnd {
+        tool_call_id: String,
+        #[serde(default)]
+        result: Option<String>,
+        #[serde(default)]
+        is_error: Option<bool>,
+    },
     StepStarted    { step_name: String },
     StepFinished   { step_name: String },
     StateSnapshot  { snapshot: Value },
