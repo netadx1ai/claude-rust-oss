@@ -1617,6 +1617,33 @@ impl App {
         match self.mode {
             AppMode::Input => {
                 if let Some(text) = self.input.handle_key(key) {
+                    // Apply local slash command dispatch (same logic as Action::Submit).
+                    match text.trim() {
+                        "/quit" | "/exit" => { self.should_quit = true; return; }
+                        "/help" => {
+                            self.output.push(Message::System(HELP_TEXT.to_string()));
+                            return;
+                        }
+                        "/model" => {
+                            self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
+                            self.mode = AppMode::ModelPicker;
+                            self.status.mode = AppMode::ModelPicker;
+                            return;
+                        }
+                        "/theme" => {
+                            self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
+                            self.mode = AppMode::ThemePicker;
+                            self.status.mode = AppMode::ThemePicker;
+                            return;
+                        }
+                        "/config" => {
+                            self.settings = SettingsState::default();
+                            self.mode = AppMode::Settings;
+                            self.status.mode = AppMode::Settings;
+                            return;
+                        }
+                        _ => {}
+                    }
                     self.output.push(Message::User(text.clone()));
                     self.mode = AppMode::Streaming;
                     self.status.mode = AppMode::Streaming;
