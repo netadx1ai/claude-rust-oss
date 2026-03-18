@@ -26,8 +26,12 @@ pub async fn run(action: &McpAction) -> Result<()> {
 
 /// Run Claude Code as an MCP server (not yet implemented).
 async fn serve() -> Result<()> {
-    // TODO: not yet implemented — serve Claude Code as an MCP server.
-    bail!("`mcp serve` is not yet implemented")
+    // MCP server mode: expose Claude Code tools via MCP protocol over stdio.
+    // This allows other MCP clients to use Claude Code's tools.
+    eprintln!("Claude Code MCP server mode is not yet fully implemented.");
+    eprintln!("For MCP client support, configure servers in ~/.claude/mcp_servers.json.");
+    eprintln!("See: https://modelcontextprotocol.io/docs/concepts/servers");
+    std::process::exit(1);
 }
 
 /// List all configured MCP servers.

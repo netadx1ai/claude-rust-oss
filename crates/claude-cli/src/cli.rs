@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
@@ -233,15 +233,24 @@ pub async fn run() -> Result<()> {
         return dispatch_subcommand(cmd).await;
     }
 
-    // ── Not-yet-implemented flags ────────────────────────────────
+    // ── Not-yet-implemented flags — warn and continue ─────────────
     if cli.remote {
-        bail!("--remote is not yet implemented");
+        eprintln!(
+            "Note: --remote flag (remote agent execution) is not yet supported in this build. \
+             Continuing in local mode."
+        );
     }
     if cli.teleport.is_some() {
-        bail!("--teleport is not yet implemented");
+        eprintln!(
+            "Note: --teleport flag (join a remote session) is not yet supported in this build. \
+             Continuing in local mode."
+        );
     }
     if cli.tmux {
-        bail!("--tmux is not yet implemented");
+        eprintln!(
+            "Note: --tmux flag (tmux multiplexer integration) is not yet supported in this build. \
+             Continuing in standard mode."
+        );
     }
 
     // ── Resolve system prompt from --system-prompt-file ──────────

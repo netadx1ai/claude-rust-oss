@@ -165,14 +165,38 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u32>,
 
+    /// Maximum number of tokens in model output per turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+
+    /// Budget tokens allocated for extended thinking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_budget_tokens: Option<u32>,
+
     /// Maximum number of tools to run concurrently.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tool_concurrency: Option<u32>,
+
+    /// Milliseconds before a tool call times out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_timeout_ms: Option<u64>,
 
     // ── Output & Locale ───────────────────────────────────
     /// Output style preference (e.g. "concise", "verbose", "json").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_style: Option<String>,
+
+    /// Output format for non-interactive mode: "text", "json", "streaming-json".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<String>,
+
+    /// Force JSON output mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_output: Option<bool>,
+
+    /// Print token usage / cost stats after each response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_stats: Option<bool>,
 
     /// Language / locale preference (e.g. "en", "ja").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +206,10 @@ pub struct Settings {
     /// Auto-update channel (e.g. "stable", "beta", "nightly").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_updates_channel: Option<String>,
+
+    /// Disable automatic update checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_check_disabled: Option<bool>,
 
     // ── Remote & Collaboration ────────────────────────────
     /// Remote control behavior at startup (e.g. "prompt", "allow", "deny").
@@ -201,10 +229,30 @@ pub struct Settings {
     /// Disable telemetry / stats collection.
     pub disable_telemetry: Option<bool>,
 
+    /// Alias for disable_telemetry (JS parity: `telemetryDisabled`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry_disabled: Option<bool>,
+
     /// Disable sending error reports.
     pub disable_error_reporting: Option<bool>,
 
     // ── Advanced ────────────────────────────────────────────
+    /// Ordered list of model IDs to try in fallback sequence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_fallback_chain: Option<Vec<String>>,
+
+    /// Additional environment variables injected into tool execution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<HashMap<String, String>>,
+
+    /// Include "Co-Authored-By: Claude" in commit messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_co_authored_by: Option<bool>,
+
+    /// Override the data directory path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_dir_override: Option<String>,
+
     /// Custom system prompt prepended to all conversations.
     pub custom_system_prompt: Option<String>,
 
@@ -258,6 +306,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_memory_directory: Option<String>,
 
+    /// Maximum characters to store in a single memory file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_max_chars: Option<u32>,
+
     /// Enable prompt suggestions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_suggestion_enabled: Option<bool>,
@@ -289,6 +341,19 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ultra_plan_enabled: Option<bool>,
 
+    // ── Auto-mode (auto-accept) ───────────────────────────
+    /// Tool patterns automatically allowed in auto-mode (e.g. `["Bash(git *)"]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_mode_allow: Option<Vec<String>>,
+
+    /// Tool patterns denied in auto-mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_mode_deny: Option<Vec<String>>,
+
+    /// Environment name hint for auto-mode (e.g. "ci", "local").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_mode_environment: Option<String>,
+
     // ── Plugins ──────────────────────────────────────────
     /// Per-plugin configuration keyed by plugin name.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,6 +364,14 @@ pub struct Settings {
     pub plugin_blocklist: Option<Vec<String>>,
 
     // ── Display ──────────────────────────────────────────
+    /// Terminal width in columns (overrides auto-detection).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_width: Option<u32>,
+
+    /// Disable all ANSI color output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_colors: Option<bool>,
+
     /// Preferred notification channel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_notif_channel: Option<String>,
@@ -499,6 +572,24 @@ impl Settings {
             || self.highlight_pasted_text.is_some()
             || self.vim_mode.is_some()
             || self.auto_accept_edits.is_some()
+            || self.terminal_width.is_some()
+            || self.disable_colors.is_some()
+            || self.max_output_tokens.is_some()
+            || self.thinking_budget_tokens.is_some()
+            || self.tool_timeout_ms.is_some()
+            || self.memory_max_chars.is_some()
+            || self.telemetry_disabled.is_some()
+            || self.update_check_disabled.is_some()
+            || self.output_format.is_some()
+            || self.json_output.is_some()
+            || self.print_stats.is_some()
+            || self.include_co_authored_by.is_some()
+            || self.data_dir_override.is_some()
+            || self.model_fallback_chain.is_some()
+            || self.environment.is_some()
+            || self.auto_mode_allow.is_some()
+            || self.auto_mode_deny.is_some()
+            || self.auto_mode_environment.is_some()
             || !self.extra.is_empty()
     }
 
@@ -606,6 +697,20 @@ impl Settings {
         merge_field!(highlight_pasted_text);
         merge_field!(vim_mode);
         merge_field!(auto_accept_edits);
+        merge_field!(terminal_width);
+        merge_field!(disable_colors);
+        merge_field!(max_output_tokens);
+        merge_field!(thinking_budget_tokens);
+        merge_field!(tool_timeout_ms);
+        merge_field!(memory_max_chars);
+        merge_field!(telemetry_disabled);
+        merge_field!(update_check_disabled);
+        merge_field!(output_format);
+        merge_field!(json_output);
+        merge_field!(print_stats);
+        merge_field!(include_co_authored_by);
+        merge_field!(data_dir_override);
+        merge_field!(auto_mode_environment);
 
         // Array fields — concatenate, deduplicating entries.
         merge_array!(allowed_tools);
@@ -617,6 +722,9 @@ impl Settings {
         merge_array!(claude_md_excludes);
         merge_array!(plugin_blocklist);
         merge_array!(company_announcements);
+        merge_array!(model_fallback_chain);
+        merge_array!(auto_mode_allow);
+        merge_array!(auto_mode_deny);
 
         // Deep merge mcp_servers (object).
         if let Some(ref other_servers) = other.mcp_servers {
@@ -648,6 +756,14 @@ impl Settings {
             let responses = self.custom_api_key_responses.get_or_insert_with(HashMap::new);
             for (k, v) in other_responses {
                 responses.insert(k.clone(), v.clone());
+            }
+        }
+
+        // Deep merge environment (string-string map).
+        if let Some(ref other_env) = other.environment {
+            let env = self.environment.get_or_insert_with(HashMap::new);
+            for (k, v) in other_env {
+                env.insert(k.clone(), v.clone());
             }
         }
 
@@ -826,6 +942,22 @@ impl SettingsManager {
         // Input / keybinding env vars.
         s.vim_mode = env_bool("CLAUDE_VIM_MODE");
         s.auto_accept_edits = env_bool("CLAUDE_AUTO_ACCEPT");
+
+        // Additional env var overrides (JS parity).
+        if let Ok(v) = std::env::var("CLAUDE_MAX_TURNS") {
+            s.max_turns = v.parse().ok();
+        }
+        if let Ok(v) = std::env::var("CLAUDE_MAX_OUTPUT_TOKENS") {
+            s.max_output_tokens = v.parse().ok();
+        }
+        if let Ok(v) = std::env::var("CLAUDE_TOOL_TIMEOUT_MS") {
+            s.tool_timeout_ms = v.parse().ok();
+        }
+        s.auto_memory_enabled = env_bool("CLAUDE_AUTO_MEMORY_ENABLED");
+        if let Ok(v) = std::env::var("CLAUDE_OUTPUT_FORMAT") {
+            s.output_format = Some(v);
+        }
+        s.telemetry_disabled = env_bool("CLAUDE_TELEMETRY_DISABLED");
 
         s
     }
