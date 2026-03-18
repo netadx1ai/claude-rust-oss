@@ -78,7 +78,7 @@ pub fn MessageBubble(msg: ChatMessage, search_query: String, show_thinking: bool
 
 #[component]
 fn CopyButton(text: String) -> Element {
-    let mut copied = use_signal(|| false);
+    let copied = use_signal(|| false);
 
     rsx! {
         button {
