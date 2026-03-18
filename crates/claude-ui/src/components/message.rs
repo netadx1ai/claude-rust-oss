@@ -5,17 +5,23 @@ use super::tool_call::ToolCallBlock;
 
 #[component]
 pub fn MessageBubble(msg: ChatMessage) -> Element {
-    let cls = match msg.role {
-        MessageRole::User => "message user",
-        MessageRole::Assistant => "message assistant",
+    let (align, bubble) = match msg.role {
+        MessageRole::User => (
+            "self-end",
+            "bg-indigo-600 text-white rounded-2xl rounded-br-sm",
+        ),
+        MessageRole::Assistant => (
+            "self-start",
+            "bg-slate-800 text-slate-200 border border-slate-700/50 rounded-2xl rounded-bl-sm",
+        ),
     };
     let content = msg.content.clone();
     let tool_calls = msg.tool_calls.clone();
 
     rsx! {
-        div { class: "{cls}",
+        div { class: "max-w-[85%] md:max-w-[75%] px-3.5 py-2.5 leading-relaxed {align} {bubble}",
             if !content.is_empty() {
-                p { class: "msg-text", "{content}" }
+                p { class: "whitespace-pre-wrap break-words", "{content}" }
             }
             for tool in tool_calls.iter() {
                 ToolCallBlock { key: "{tool.id}", tool: tool.clone() }

@@ -44,7 +44,7 @@ pub struct PermissionRequest {
     pub input_preview: String,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct AppState {
     pub instances: Signal<Vec<InstanceConfig>>,
     pub active_instance_idx: Signal<Option<usize>>,
@@ -57,16 +57,16 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new() -> Self {
+    pub fn init() -> Self {
         Self {
-            instances: Signal::new(vec![]),
-            active_instance_idx: Signal::new(None),
-            active_thread_id: Signal::new(None),
-            sessions: Signal::new(vec![]),
-            messages: Signal::new(vec![]),
-            pending_permission: Signal::new(None),
-            run_state: Signal::new(RunState::Idle),
-            sidebar_collapsed: Signal::new(false),
+            instances: use_signal(Vec::new),
+            active_instance_idx: use_signal(|| None),
+            active_thread_id: use_signal(|| None),
+            sessions: use_signal(Vec::new),
+            messages: use_signal(Vec::new),
+            pending_permission: use_signal(|| None),
+            run_state: use_signal(|| RunState::Idle),
+            sidebar_collapsed: use_signal(|| false),
         }
     }
 }

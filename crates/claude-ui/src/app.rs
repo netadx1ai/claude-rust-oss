@@ -7,7 +7,7 @@ use crate::components::thread::Thread;
 
 #[component]
 pub fn App() -> Element {
-    let mut state = AppState::new();
+    let mut state = AppState::init();
 
     use_effect(move || {
         let instances = load_instances();
@@ -28,32 +28,36 @@ pub fn App() -> Element {
         (String::new(), None)
     };
 
-    let mut state_ham = state.clone();
+    let collapsed = *state.sidebar_collapsed.read();
 
     rsx! {
-        div { class: "app-layout",
+        div { class: "flex h-screen overflow-hidden relative",
+            // Hamburger — mobile only
             button {
-                class: "hamburger",
+                class: "fixed top-3 left-3 z-50 bg-slate-800 border border-slate-700 rounded-md text-slate-200 px-2.5 py-1.5 text-lg cursor-pointer md:hidden",
                 onclick: move |_| {
-                    let v = *state_ham.sidebar_collapsed.read();
-                    state_ham.sidebar_collapsed.set(!v);
+                    state.sidebar_collapsed.set(!collapsed);
                 },
-                "☰"
+                "\u{2630}"
             }
-            Sidebar { state: state.clone() }
-            div { class: "main-content",
+            Sidebar { state }
+            div { class: "flex-1 flex flex-col overflow-hidden",
                 if active_idx.is_some() && active_thread.is_none() {
-                    SessionList { state: state.clone() }
+                    SessionList { state }
                 } else if active_thread.is_some() {
                     Thread {
-                        state: state.clone(),
+                        state,
                         base_url,
                         auth_token,
                     }
                 } else {
-                    div { class: "welcome",
-                        h2 { "Select or add a claude-rust instance" }
-                        p { "Use the sidebar to connect to a remote clauderust AG-UI server." }
+                    div { class: "flex flex-col items-center justify-center h-full gap-3 text-slate-500 p-8 text-center",
+                        h2 { class: "text-slate-200 text-lg font-semibold",
+                            "Select or add a claude-rust instance"
+                        }
+                        p { class: "text-sm max-w-sm",
+                            "Use the sidebar to connect to a remote clauderust AG-UI server."
+                        }
                     }
                 }
             }
