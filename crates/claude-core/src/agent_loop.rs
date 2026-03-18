@@ -564,6 +564,8 @@ impl AgentLoop {
                     // Detect image processing errors and surface them distinctly.
                     let error_lower = error.to_lowercase();
                     if error_lower.contains("image")
+                        || error_lower.contains("pdf")
+                        || error_lower.contains("vision")
                         || error_lower.contains("could not process image")
                         || error_lower.contains("invalid image")
                     {

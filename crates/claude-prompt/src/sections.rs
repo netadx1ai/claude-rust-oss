@@ -192,21 +192,36 @@ If you can say it in one sentence, don't use three. Prefer short, direct sentenc
 
 /// Summarize tool results section.
 ///
-/// Reminds the agent to note important information from tool results that
-/// may be cleared during context compaction.
+/// Tells the model how to handle very large tool results — matching the JS
+/// bundle's summarize-tool-results guidance.
 pub fn summarize_tool_results_section() -> String {
-    "When working with tool results, write down any important information you might need later \
-     in your response, as the original tool result may be cleared later."
+    "# Summarizing Large Tool Results\n\n\
+     When a tool returns a very large result (>500 lines), summarize the key information \
+     rather than repeating the full output verbatim. Focus on:\n\
+     - The parts that are directly relevant to the current task\n\
+     - Any errors, warnings, or unexpected values\n\
+     - The overall structure if it helps understanding\n\n\
+     Always tell the user when you are summarizing rather than quoting in full."
         .to_string()
 }
 
-/// Fork/resume context section (placeholder).
+/// Fork/Resume Context section — shown when session was forked from another.
 ///
-/// Reserved for injecting fork/resume context information when the agent is
-/// resumed from a forked conversation. Returns an empty string by default;
-/// the builder can fill it in when fork/resume context is available.
+/// Pass the source session ID and a summary of prior work. Returns an empty
+/// string when called with no arguments (old callers are unaffected); use
+/// `frc_section` directly when fork context is available.
 pub fn fork_resume_context_section() -> String {
     String::new()
+}
+
+/// Fork/Resume Context section with full content.
+///
+/// This is the JS `frc` section. Included in the prompt when the current
+/// session was continued/forked from `source_session_id`.
+pub fn frc_section(source_session_id: &str, summary: &str) -> String {
+    format!(
+        "# Fork/Resume Context\n\nThis session was continued from session `{source_session_id}`.\n\n{summary}\n\nContinue the work seamlessly — no need to re-introduce yourself or recap completed steps."
+    )
 }
 
 /// Auto-memory instructions section.
@@ -214,58 +229,46 @@ pub fn fork_resume_context_section() -> String {
 /// Generates the full auto-memory prompt section that tells the model how to
 /// use persistent memory files (MEMORY.md). Matches the JS bundle's memory
 /// instructions.
-pub fn auto_memory_section() -> String {
-    r#"# Memory
-
-You have access to a persistent memory system through MEMORY.md files. These files store knowledge across conversations.
-
-## Memory Types
-
-There are four types of memories you can save:
-
-- **user**: Preferences, habits, communication style, and personal context about the user
-- **feedback**: Corrections and feedback the user has given you to improve your responses
-- **project**: Technical details about the project — architecture, conventions, key decisions, directory structure
-- **reference**: Useful factual information, code patterns, common commands, or links the user may want later
-
-## When to Save Memories
-
-Save a memory when:
-- The user explicitly asks you to remember something
-- You learn an important preference or correction from the user
-- You discover a key project convention or architecture detail
-- The user provides information that would be useful across conversations
-
-Do NOT save memories for:
-- Trivial or one-time information
-- Obvious or common knowledge
-- Things already saved in existing memories
-
-## Memory File Format
-
-Each memory file uses YAML frontmatter:
-
-```
----
-name: short-kebab-case-name
-description: Brief description of what this memory contains
-type: user|feedback|project|reference
----
-
-The memory content in markdown format.
-```
-
-## MEMORY.md Index
-
-The MEMORY.md file at the project root (or ~/.claude/MEMORY.md for global memories) serves as an index. Each line references a memory:
-
-```
-- [short-name](relative/path/to/memory.md): Brief description
-```
-
-## When to Access Memories
-
-At the start of a conversation or task, read relevant MEMORY.md files to load context from prior sessions. This helps you maintain continuity across conversations."#.to_string()
+///
+/// - `memory_dir`: path to the directory containing MEMORY.md (e.g. `~/.claude/memory`).
+/// - `memory_file_exists`: whether a MEMORY.md index already exists at that path.
+///
+/// When `memory_file_exists` is false a shorter "bootstrap" prompt is returned
+/// that explains how to create the first memory. When true the full guidance is
+/// returned so the model knows when and how to read/write existing memories.
+pub fn auto_memory_section(memory_dir: &str, memory_file_exists: bool) -> String {
+    if !memory_file_exists {
+        return format!(
+            "# Memory\n\n\
+             You have access to persistent memory stored at `{memory_dir}/MEMORY.md`.\n\
+             Use this to remember important information across conversations.\n\
+             When you learn something worth remembering (user preferences, project context, \
+             architecture decisions, lessons learned), write it to memory using the Write tool.\n\n\
+             Memory types: `user` (role/prefs), `project` (context/goals), \
+             `feedback` (corrections), `reference` (external pointers)."
+        );
+    }
+    format!(
+        "# Memory\n\n\
+         You have persistent memory at `{memory_dir}/MEMORY.md`. \
+         This index points to memory files in `{memory_dir}/`.\n\n\
+         **When to read memory**: At the start of non-trivial tasks, when the user \
+         refers to prior work, or when they ask you to recall something.\n\n\
+         **When to write memory**: When you learn the user's role, preferences, or \
+         project context. When corrected, save feedback so you don't repeat mistakes. \
+         When you make an architecture decision, record the rationale.\n\n\
+         Memory types: `user` (role/prefs), `project` (context/goals), \
+         `feedback` (corrections — most important), `reference` (external pointers).\n\n\
+         Format each memory file with YAML frontmatter:\n\
+         ```\n\
+         ---\n\
+         name: short name\n\
+         description: one-line description\n\
+         type: user|project|feedback|reference\n\
+         ---\n\
+         content here\n\
+         ```"
+    )
 }
 
 // ---------------------------------------------------------------------------

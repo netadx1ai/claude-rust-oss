@@ -78,6 +78,22 @@ pub struct PromptBuildParams {
     /// Whether to include the output efficiency section.
     /// Defaults to `true` (matching the JS `tengu_sotto_voce` feature flag behavior).
     pub sotto_voce: bool,
+    /// Fork/resume context: `(source_session_id, summary)`.
+    ///
+    /// When `Some`, the FRC section is injected into the prompt. Old callers
+    /// that don't set this field can use `..Default::default()` or just leave
+    /// it as `None`.
+    pub fork_context: Option<(String, String)>,
+    /// Directory path where MEMORY.md lives (e.g. `~/.claude/memory`).
+    ///
+    /// Defaults to an empty string, which causes the memory section to use a
+    /// generic path placeholder.
+    pub memory_dir: String,
+    /// Whether a MEMORY.md index file already exists at `memory_dir`.
+    ///
+    /// When `false` a shorter bootstrap prompt is shown; when `true` the full
+    /// read/write guidance is included.
+    pub memory_file_exists: bool,
 }
 
 /// Assemble ALL sections of the system prompt in order.
@@ -162,29 +178,36 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
         "global",
     ));
 
-    // 7. Output efficiency (gated by sotto_voce flag)
-    if params.sotto_voce {
+    // 7. Output efficiency — gated by CC_FEATURE_EFFICIENCY_SECTION=1 env var
+    //    (JS: tengu_sotto_voce feature flag; disabled by default).
+    //    The `sotto_voce` field on PromptBuildParams is kept for backward
+    //    compatibility but the env var takes precedence.
+    let efficiency_enabled = std::env::var("CC_FEATURE_EFFICIENCY_SECTION")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+        || params.sotto_voce;
+    if efficiency_enabled {
         blocks.push(SystemPromptBlock::with_cache(
             sections::efficiency_section(),
             "global",
         ));
     }
 
-    // 7b. Summarize tool results reminder
-    let summarize_text = sections::summarize_tool_results_section();
-    if !summarize_text.is_empty() {
-        blocks.push(SystemPromptBlock::new(summarize_text));
-    }
+    // 7b. Summarize tool results — always included (JS parity).
+    blocks.push(SystemPromptBlock::new(
+        sections::summarize_tool_results_section(),
+    ));
 
-    // 7c. Fork/resume context (placeholder — only included when non-empty)
-    let fork_text = sections::fork_resume_context_section();
-    if !fork_text.is_empty() {
-        blocks.push(SystemPromptBlock::new(fork_text));
+    // 7c. Fork/Resume Context — only included when fork_context is provided.
+    if let Some((ref source_id, ref summary)) = params.fork_context {
+        blocks.push(SystemPromptBlock::new(sections::frc_section(
+            source_id, summary,
+        )));
     }
 
     // 8. Auto-memory instructions + content
     blocks.push(SystemPromptBlock::with_cache(
-        sections::auto_memory_section(),
+        sections::auto_memory_section(&params.memory_dir, params.memory_file_exists),
         "global",
     ));
     if let Some(ref text) = auto_memory_content_section(&params.auto_memory) {
@@ -224,6 +247,17 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
         );
         if !git_text.is_empty() {
             blocks.push(SystemPromptBlock::new(git_text));
+        }
+    }
+
+    // Gap 6: When CLAUDE_CODE_FORCE_GLOBAL_CACHE=1, mark ALL blocks as globally
+    // cached regardless of their individual cache scope setting.
+    if std::env::var("CLAUDE_CODE_FORCE_GLOBAL_CACHE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
+        for block in &mut blocks {
+            block.cache_scope = Some("global".to_string());
         }
     }
 
@@ -339,6 +373,9 @@ mod tests {
             git_co_author_line: None,
             git_pr_footer: None,
             sotto_voce: true,
+            fork_context: None,
+            memory_dir: String::new(),
+            memory_file_exists: false,
         }
     }
 
