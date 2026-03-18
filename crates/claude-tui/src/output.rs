@@ -13,6 +13,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget, Widget, Wrap},
 };
 use std::sync::OnceLock;
+use unicode_width::UnicodeWidthStr;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
@@ -223,8 +224,8 @@ pub enum Message {
 pub struct OutputState {
     /// All messages in order.
     pub messages: Vec<Message>,
-    /// Vertical scroll offset (in lines).
-    pub scroll_offset: u16,
+    /// Vertical scroll offset (in wrapped visual lines).
+    pub scroll_offset: u32,
     /// Whether auto-scroll to bottom is active.
     pub auto_scroll: bool,
     /// Currently streaming assistant text buffer (appended to last
@@ -262,6 +263,14 @@ impl OutputState {
         }
     }
 
+    /// Clear all messages and reset scroll position.
+    pub fn clear(&mut self) {
+        self.messages.clear();
+        self.scroll_offset = 0;
+        self.auto_scroll = true;
+        self.streaming_buf.clear();
+    }
+
     /// Append a complete message.
     pub fn push(&mut self, msg: Message) {
         // If the last message was a ToolProgress for the same tool, replace it.
@@ -274,7 +283,7 @@ impl OutputState {
         }
         self.messages.push(msg);
         if self.auto_scroll {
-            self.scroll_offset = u16::MAX; // will be clamped in render
+            self.scroll_offset = u32::MAX; // will be clamped in render
         }
     }
 
@@ -285,7 +294,7 @@ impl OutputState {
             collapsed: true,
         });
         if self.auto_scroll {
-            self.scroll_offset = u16::MAX;
+            self.scroll_offset = u32::MAX;
         }
     }
 
@@ -304,7 +313,7 @@ impl OutputState {
             spinner_frame: self.spinner_frame,
         });
         if self.auto_scroll {
-            self.scroll_offset = u16::MAX;
+            self.scroll_offset = u32::MAX;
         }
     }
 
@@ -325,7 +334,7 @@ impl OutputState {
                 .push(Message::Assistant(self.streaming_buf.clone()));
         }
         if self.auto_scroll {
-            self.scroll_offset = u16::MAX;
+            self.scroll_offset = u32::MAX;
         }
     }
 
@@ -335,13 +344,13 @@ impl OutputState {
     }
 
     /// Scroll up by `n` lines.
-    pub fn scroll_up(&mut self, n: u16) {
+    pub fn scroll_up(&mut self, n: u32) {
         self.auto_scroll = false;
         self.scroll_offset = self.scroll_offset.saturating_sub(n);
     }
 
     /// Scroll down by `n` lines.
-    pub fn scroll_down(&mut self, n: u16) {
+    pub fn scroll_down(&mut self, n: u32) {
         self.scroll_offset = self.scroll_offset.saturating_add(n);
         // auto_scroll re-enabled when we reach the bottom (checked in render).
     }
@@ -349,7 +358,7 @@ impl OutputState {
     /// Jump to the bottom and re-enable auto-scroll.
     pub fn scroll_to_bottom(&mut self) {
         self.auto_scroll = true;
-        self.scroll_offset = u16::MAX;
+        self.scroll_offset = u32::MAX;
     }
 
     /// Build the widget for rendering.
@@ -742,6 +751,26 @@ impl OutputWidget<'_> {
     }
 }
 
+/// Compute the total number of visual (wrapped) lines for a set of logical
+/// lines given a viewport width. This accounts for word-wrapping done by
+/// ratatui's `Paragraph` with `Wrap { trim: false }`.
+fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> u32 {
+    if width == 0 {
+        return lines.len() as u32;
+    }
+    let w = width as usize;
+    lines.iter().map(|line| {
+        let line_width: usize = line.spans.iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        if line_width == 0 {
+            1u32
+        } else {
+            ((line_width + w - 1) / w) as u32
+        }
+    }).sum()
+}
+
 impl Widget for OutputWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let block = Block::default()
@@ -751,24 +780,27 @@ impl Widget for OutputWidget<'_> {
         block.render(area, buf);
 
         let lines = self.build_lines();
-        let total_lines = lines.len() as u16;
+
+        // Compute total visual (wrapped) lines to get correct scroll bounds.
+        let total_visual = wrapped_line_count(&lines, inner.width);
+        let viewport = inner.height as u32;
 
         // Clamp scroll offset.
-        let max_scroll = total_lines.saturating_sub(inner.height);
+        let max_scroll = total_visual.saturating_sub(viewport);
         let scroll = self.state.scroll_offset.min(max_scroll);
 
         let paragraph = Paragraph::new(lines)
             .style(Style::default().fg(self.colors.fg))
             .wrap(Wrap { trim: false })
-            .scroll((scroll, 0));
+            .scroll((scroll as u16, 0));
 
         paragraph.render(inner, buf);
 
         // Render scrollbar if content overflows.
-        if total_lines > inner.height {
-            let mut scrollbar_state = ScrollbarState::new(total_lines as usize)
+        if total_visual > viewport {
+            let mut scrollbar_state = ScrollbarState::new(total_visual as usize)
                 .position(scroll as usize)
-                .viewport_content_length(inner.height as usize);
+                .viewport_content_length(viewport as usize);
 
             let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
                 .begin_symbol(None)

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.1] - 2026-03-18
+
+### Fixed
+- **TUI scroll**: scroll calculation now accounts for word-wrapped visual lines using `unicode-width`, fixing stuck/unscrollable output on long responses
+- **TUI scroll overflow**: `scroll_offset` upgraded from `u16` (max 65535) to `u32` to handle long conversations
+- **TUI streaming stall**: added 30s watchdog — shows "press Ctrl+C to interrupt" hint when response stalls
+- **TUI discoverability**: welcome screen now shows copy mode (`Ctrl+Alt+C`) and scroll (`PageUp/Down`, `Home/End`) hints
+
 ## [0.12.0] - 2026-03-18
 
 ### Added
