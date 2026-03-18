@@ -1,4 +1,6 @@
 use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{LdShieldCheck, LdShieldX};
+use dioxus_free_icons::Icon;
 use crate::state::AppState;
 
 #[component]
@@ -19,20 +21,23 @@ pub fn PermissionModal(state: AppState, base_url: String, auth_token: Option<Str
     let url_reject = base_url.clone();
     let tok_approve = auth_token.clone();
     let tok_reject = auth_token.clone();
-    let mut state_approve = state.clone();
-    let mut state_reject = state.clone();
 
     rsx! {
-        div { class: "permission-overlay",
-            div { class: "permission-card",
-                h3 { "Permission Required" }
-                p { "Tool: " strong { "{tool_name}" } }
-                pre { class: "perm-input", "{input_preview}" }
-                div { class: "perm-buttons",
+        div { class: "fixed inset-0 bg-black/60 flex items-center justify-center z-50",
+            div { class: "bg-slate-800 border border-slate-700 p-6 rounded-xl max-w-md w-[90%] flex flex-col gap-3",
+                h3 { class: "text-base font-semibold text-slate-200", "Permission Required" }
+                p { class: "text-slate-400 text-sm",
+                    "Tool: "
+                    strong { class: "text-indigo-400", "{tool_name}" }
+                }
+                pre { class: "bg-slate-950 border border-slate-700 rounded-md p-3 text-xs text-slate-300 overflow-x-auto max-h-36 overflow-y-auto",
+                    "{input_preview}"
+                }
+                div { class: "flex gap-2",
                     button {
-                        class: "approve-btn",
+                        class: "flex-1 flex items-center justify-center gap-1.5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-semibold text-sm transition-colors",
                         onclick: move |_| {
-                            state_approve.pending_permission.set(None);
+                            state.pending_permission.set(None);
                             let tid = tid_approve.clone();
                             let tcid = tool_call_id_approve.clone();
                             let url = url_approve.clone();
@@ -41,12 +46,13 @@ pub fn PermissionModal(state: AppState, base_url: String, auth_token: Option<Str
                                 let _ = crate::api::send_perm(&url, &tok, &tid, &tcid, true).await;
                             });
                         },
+                        Icon { icon: LdShieldCheck, width: 16, height: 16 }
                         "Approve"
                     }
                     button {
-                        class: "reject-btn",
+                        class: "flex-1 flex items-center justify-center gap-1.5 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-lg font-semibold text-sm transition-colors",
                         onclick: move |_| {
-                            state_reject.pending_permission.set(None);
+                            state.pending_permission.set(None);
                             let tid = tid_reject.clone();
                             let tcid = tool_call_id_reject.clone();
                             let url = url_reject.clone();
@@ -55,6 +61,7 @@ pub fn PermissionModal(state: AppState, base_url: String, auth_token: Option<Str
                                 let _ = crate::api::send_perm(&url, &tok, &tid, &tcid, false).await;
                             });
                         },
+                        Icon { icon: LdShieldX, width: 16, height: 16 }
                         "Reject"
                     }
                 }

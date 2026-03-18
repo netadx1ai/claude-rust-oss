@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.4] - 2026-03-18
+
+### Changed
+- **claude-ui**: upgraded dioxus 0.6 → 0.7 (removed dioxus-web, merged into core)
+- **claude-ui**: replaced 600 lines custom css with tailwind css v4 (cdn) utility classes
+- **claude-ui**: added lucide icons via dioxus-free-icons (13 icons across all components)
+- **claude-ui**: migrated state to use_signal + Copy + PartialEq (dioxus 0.7 requirement)
+- **claude-ui**: onkeypress → onkeydown (deprecated in 0.7)
+- **claude-ui**: created Dioxus.toml for dx serve hot-reload dev workflow
+
+### Lessons Learned
+- dioxus 0.7 requires PartialEq on all component props — Signal<T> is Copy in 0.7 making this trivial
+- tailwind cdn approach works well for wasm apps — no build step needed, just a script tag
+- dioxus-free-icons lucide names use LdCircleCheck not LdCheckCircle — check source when icons fail to resolve
+
 ## [0.12.3] - 2026-03-18
 
 ### Fixed
