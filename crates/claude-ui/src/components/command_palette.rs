@@ -15,7 +15,7 @@ pub fn CommandPalette(state: AppState, on_command: EventHandler<String>) -> Elem
 
     let filtered: Vec<_> = SLASH_COMMANDS.iter().filter(|cmd| {
         q.is_empty()
-            || cmd.name.contains(&q.as_str())
+            || cmd.name.contains(q.as_str())
             || cmd.description.to_lowercase().contains(&q)
     }).collect();
 
