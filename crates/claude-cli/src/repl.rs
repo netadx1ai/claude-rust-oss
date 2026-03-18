@@ -31,6 +31,7 @@ use claude_core::{RelayConfig, start_remote_host};
 use claude_permissions::PermissionChecker;
 use claude_prompt::builder::enrich_tool_description;
 use claude_skills::hooks::HookRunner;
+use claude_skills::loader::{load_project_skills, load_user_skills};
 use claude_skills::registry::register_builtin_skills;
 use claude_tools::ToolPromptContext;
 use claude_tui::app::App;
@@ -235,17 +236,24 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     let mut app = App::new_with_abort(theme, vim_mode, user_tx, perm_tx, notifications_enabled, abort.clone());
     app.status.model = model.to_string();
 
-    // Populate autocomplete with skills from the registry so that `/` shows
-    // dynamically-loaded skills in addition to the static built-in commands.
-    {
-        let skill_registry = register_builtin_skills();
-        let skill_items: Vec<(String, String)> = skill_registry
-            .list_invocable()
-            .into_iter()
-            .map(|s| (format!("/{}", s.name), s.description.clone()))
-            .collect();
-        app.set_skill_items(skill_items);
-    }
+    // Build the full skill registry: builtin + user (~/.claude/skills/) + project (.claude/skills/).
+    // This registry is used for both autocomplete and slash command expansion.
+    let skill_registry = {
+        let mut registry = register_builtin_skills();
+        for skill in load_user_skills().unwrap_or_default() {
+            registry.register(skill);
+        }
+        for skill in load_project_skills(&cwd).unwrap_or_default() {
+            registry.register(skill);
+        }
+        registry
+    };
+    let skill_items: Vec<(String, String)> = skill_registry
+        .list_invocable()
+        .into_iter()
+        .map(|s| (format!("/{}", s.name), s.description.clone()))
+        .collect();
+    app.set_skill_items(skill_items);
 
     // If there is an initial prompt, display it and switch to streaming mode.
     let initial_prompt = cli.prompt.clone();
@@ -282,8 +290,12 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     // relay_tee_tx is cloned into each per-turn bridge task so it can forward
     // agent events to the relay broadcast channel.
     let relay_tee_tx_for_task = relay_tee_tx;
+    // Move skill registry into the agent task for slash command expansion.
+    let agent_skill_registry = skill_registry;
 
     tokio::spawn(async move {
+        let skill_registry = agent_skill_registry;
+
         // Session-level conversation state persists across user turns.
         // In remote mode, reuse the session_id so relay can find the session.
         let session_id = remote_session_id_for_task
@@ -364,8 +376,32 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                 }
             };
 
+            // Expand slash commands to skill prompts before adding to conversation.
+            // `/skillname [args]` → skill.prompt + "\n\n" + args (if any).
+            let effective_text = if user_text.starts_with('/') {
+                let without_slash = &user_text[1..];
+                let (skill_name, args) = match without_slash.find(' ') {
+                    Some(pos) => (&without_slash[..pos], without_slash[pos + 1..].trim()),
+                    None => (without_slash.trim(), ""),
+                };
+                if let Some(skill) = skill_registry.get(skill_name) {
+                    let mut prompt = skill.prompt.clone();
+                    if !args.is_empty() {
+                        prompt.push_str("\n\n");
+                        prompt.push_str(args);
+                    }
+                    debug!(skill = skill_name, args, "expanded skill slash command");
+                    prompt
+                } else {
+                    // Unknown slash command — pass through unchanged.
+                    user_text.clone()
+                }
+            } else {
+                user_text.clone()
+            };
+
             // Add user message to conversation.
-            conversation.push_user(&user_text);
+            conversation.push_user(&effective_text);
 
             // Create a fresh event channel for this turn.
             let (core_event_tx, mut core_event_rx) = events::event_channel();
