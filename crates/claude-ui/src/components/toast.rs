@@ -7,19 +7,20 @@ use crate::state::{AppState, ToastKind};
 pub fn ToastContainer(state: AppState) -> Element {
     let toasts = state.toasts.read().clone();
 
-    // Auto-dismiss toasts older than 5 seconds
-    #[cfg(target_arch = "wasm32")]
-    {
-        let now = js_sys::Date::now();
-        let expired: Vec<String> = toasts.iter()
-            .filter(|t| now - t.created_at > 5000.0)
-            .map(|t| t.id.clone())
-            .collect();
-        if !expired.is_empty() {
+    // Auto-dismiss toasts older than 5 seconds via a periodic effect
+    use_effect(move || {
+        #[cfg(target_arch = "wasm32")]
+        {
             let mut toasts_sig = state.toasts;
-            toasts_sig.write().retain(|t| !expired.contains(&t.id));
+            wasm_bindgen_futures::spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(1000).await;
+                let now = js_sys::Date::now();
+                let before_len = toasts_sig.read().len();
+                toasts_sig.write().retain(|t| now - t.created_at <= 5000.0);
+                let _ = before_len; // suppress unused
+            });
         }
-    }
+    });
 
     if toasts.is_empty() {
         return rsx! {};

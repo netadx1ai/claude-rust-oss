@@ -150,7 +150,7 @@ pub fn Composer(state: AppState, base_url: String, auth_token: Option<String>) -
                     oninput: move |e| {
                         let val = e.value();
                         input.set(val.clone());
-                        if val.starts_with('/') && val.len() > 0 {
+                        if val.starts_with('/') {
                             show_autocomplete.set(true);
                             autocomplete_idx.set(0);
                         } else {
@@ -277,7 +277,8 @@ fn handle_slash_command(mut state: AppState, text: &str) {
         "/status" => {
             let tid = state.active_thread_id.read().clone().unwrap_or_else(|| "none".to_string());
             let rs = format!("{:?}", state.run_state.read().clone());
-            state.add_toast(format!("Thread: {} | State: {}", &tid[..8.min(tid.len())], rs), ToastKind::Info);
+            let short_tid: String = tid.chars().take(8).collect();
+            state.add_toast(format!("Thread: {} | State: {}", short_tid, rs), ToastKind::Info);
         }
         _ => {
             state.add_toast(format!("Unknown command: {}", cmd), ToastKind::Warning);

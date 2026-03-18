@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdX, LdSun, LdMoon};
 use dioxus_free_icons::Icon;
-use crate::state::{AppState, EffortLevel, Settings, Theme};
+use crate::state::{AppState, EffortLevel, Theme};
 use crate::storage::save_settings;
 
 #[component]

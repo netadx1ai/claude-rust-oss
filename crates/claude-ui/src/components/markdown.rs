@@ -29,9 +29,13 @@ fn render_markdown(input: &str) -> String {
     let mut html_output = String::with_capacity(input.len() * 2);
     pulldown_cmark::html::push_html(&mut html_output, parser);
 
-    // Sanitize: escape any script tags that might have come through
+    // Sanitize: escape dangerous HTML that pulldown-cmark might pass through
     html_output = html_output.replace("<script", "&lt;script");
     html_output = html_output.replace("</script", "&lt;/script");
+    html_output = html_output.replace("javascript:", "");
+    html_output = html_output.replace("onerror=", "data-blocked=");
+    html_output = html_output.replace("onload=", "data-blocked=");
+    html_output = html_output.replace("onclick=", "data-blocked=");
 
     html_output
 }
