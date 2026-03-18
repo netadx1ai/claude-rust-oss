@@ -33,47 +33,13 @@ use crate::{
     notify::notify_completion,
     output::{Message, OutputState},
     permission::{PermissionResponse, PermissionState},
+    slash::{ControlCommand, SlashCommand, UserMessage},
     status::StatusState,
     theme::{Theme, ThemeColors},
 };
 
 /// Help text shown when the user types `/help`.
-const HELP_TEXT: &str = "Claude Code — Keybindings & Commands\n\n\
-Slash Commands:\n\
-  /help          show this help\n\
-  /quit, /exit   exit claude\n\
-  /model         switch active claude model\n\
-  /theme         pick a colour theme\n\
-  /config        open settings overlay\n\
-  /compact       compress conversation history\n\
-  /commit        stage and commit changes with ai message\n\
-  /simplify      review changed code for quality\n\
-  /batch         run a prompt on multiple files\n\
-  /debug         diagnose and fix errors\n\
-\n\
-Navigation:\n\
-  Ctrl+R         fuzzy search history\n\
-  Ctrl+O         open transcript view\n\
-  Ctrl+T         toggle task panel\n\
-  Ctrl+Alt+C     toggle copy mode (text selection)\n\
-  PgUp/PgDn      scroll output\n\
-  Ctrl+C         abort streaming / quit\n\
-  Ctrl+D         quit\n\
-\n\
-Input:\n\
-  Enter          send message\n\
-  Shift+Enter    newline in message\n\
-  Ctrl+E         open external editor\n\
-  Tab            autocomplete slash command\n\
-\n\
-Vim mode (when vim_mode enabled):\n\
-  i/a/A/I/o/O    enter insert mode\n\
-  h/l/j/k        movement\n\
-  w/b/e          word movement\n\
-  0/$/^          line movement\n\
-  dd/yy/p/u      delete/yank/paste/undo\n\
-  v              visual mode\n\
-  Esc            exit insert/visual mode";
+const HELP_TEXT: &str = crate::slash::HELP_TEXT;
 
 /// Application mode — determines which UI element has focus and how keys are
 /// dispatched.
@@ -105,8 +71,8 @@ pub enum AppMode {
     Autocomplete,
 }
 
-/// Channel type for sending user text to the agent layer.
-pub type UserInputTx = mpsc::UnboundedSender<String>;
+/// Channel type for sending user messages to the agent layer.
+pub type UserInputTx = mpsc::UnboundedSender<UserMessage>;
 
 /// Channel type for sending permission responses to the agent layer.
 pub type PermissionTx = mpsc::UnboundedSender<(String, PermissionResponse)>;
@@ -687,6 +653,10 @@ pub struct App {
     copy_mode: bool,
     /// Abort flag shared with the agent task; set to `true` to interrupt streaming.
     abort_flag: Arc<AtomicBool>,
+    /// Timestamp of last received agent event (for streaming watchdog).
+    last_agent_event: Option<Instant>,
+    /// Whether we already showed the streaming-stall hint.
+    stall_hint_shown: bool,
     /// Read-only mode: input is suppressed (used for remote viewer and replay).
     pub readonly: bool,
 }
@@ -756,6 +726,8 @@ impl App {
             skill_items: Vec::new(),
             copy_mode: false,
             abort_flag,
+            last_agent_event: None,
+            stall_hint_shown: false,
             readonly: false,
         }
     }
@@ -772,6 +744,601 @@ impl App {
     /// once after construction, before entering the event loop.
     pub fn set_skill_items(&mut self, items: Vec<(String, String)>) {
         self.skill_items = items;
+    }
+
+    // ── Centralised slash command dispatch ─────────────────────────────
+
+    /// Try to handle a slash command locally.
+    ///
+    /// Returns `true` if the command was handled (caller should NOT send to agent).
+    /// Returns `false` if the text is not a recognised local command and should
+    /// be forwarded to the agent task as a regular prompt.
+    fn dispatch_slash(&mut self, text: &str) -> bool {
+        let cmd = match SlashCommand::parse(text) {
+            Some(cmd) => cmd,
+            None => return false,
+        };
+
+        match cmd {
+            // ── Core REPL ─────────────────────────────────────────
+            SlashCommand::Exit => {
+                self.should_quit = true;
+            }
+            SlashCommand::Help => {
+                self.output.push(Message::System(HELP_TEXT.to_string()));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Compact(focus) => {
+                let _ = self.user_tx.send(UserMessage::Control(
+                    ControlCommand::CompactConversation(focus),
+                ));
+                self.output.push(Message::System("Compacting conversation...".to_string()));
+                self.mode = AppMode::Streaming;
+                self.status.mode = AppMode::Streaming;
+            }
+            SlashCommand::Clear => {
+                self.output.clear();
+                self.status.input_tokens = 0;
+                self.status.output_tokens = 0;
+                self.status.last_input_tokens = 0;
+                self.status.last_output_tokens = 0;
+                self.status.cost_usd = 0.0;
+                self.status.total_cost_usd = 0.0;
+                self.status.ttft_ms = None;
+                let _ = self.user_tx.send(UserMessage::Control(ControlCommand::ClearConversation));
+                self.output.push(Message::System("Conversation cleared.".to_string()));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Cost => {
+                let msg = format!(
+                    "Token Usage:\n  Input:  {} tokens\n  Output: {} tokens\n  Cost:   ${:.4}\n\n\
+                     Last turn:\n  Input:  {} tokens\n  Output: {} tokens",
+                    self.status.input_tokens,
+                    self.status.output_tokens,
+                    if self.status.total_cost_usd > 0.0 {
+                        self.status.total_cost_usd
+                    } else {
+                        self.status.cost_usd
+                    },
+                    self.status.last_input_tokens,
+                    self.status.last_output_tokens,
+                );
+                self.output.push(Message::System(msg));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Status => {
+                let version = env!("CARGO_PKG_VERSION");
+                let session = if self.status.session_id.is_empty() {
+                    "none".to_string()
+                } else {
+                    self.status.session_id.clone()
+                };
+                let msg = format!(
+                    "Status:\n  Version:  clauderust v{}\n  Model:    {}\n  Session:  {}\n  Mode:     {:?}",
+                    version,
+                    self.status.model,
+                    session,
+                    self.current_theme,
+                );
+                self.output.push(Message::System(msg));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Model(None) => {
+                self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
+                self.mode = AppMode::ModelPicker;
+                self.status.mode = AppMode::ModelPicker;
+            }
+            SlashCommand::Model(Some(m)) => {
+                self.status.model = m.clone();
+                let _ = self.user_tx.send(UserMessage::Control(ControlCommand::ChangeModel(m.clone())));
+                self.status.set_flash(format!("Model changed to {m}"));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Theme => {
+                self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
+                self.mode = AppMode::ThemePicker;
+                self.status.mode = AppMode::ThemePicker;
+            }
+            SlashCommand::Config => {
+                self.settings = SettingsState::default();
+                self.mode = AppMode::Settings;
+                self.status.mode = AppMode::Settings;
+            }
+            SlashCommand::Diff => {
+                match std::process::Command::new("git")
+                    .args(["diff", "--stat", "--no-color"])
+                    .output()
+                {
+                    Ok(output) => {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        if stdout.is_empty() && stderr.is_empty() {
+                            self.output.push(Message::System(
+                                "No uncommitted changes.".to_string(),
+                            ));
+                        } else {
+                            let mut msg = String::from("Uncommitted changes:\n\n");
+                            if !stdout.is_empty() {
+                                msg.push_str(&stdout);
+                            }
+                            if !stderr.is_empty() {
+                                msg.push_str(&stderr);
+                            }
+                            self.output.push(Message::System(msg));
+                        }
+                    }
+                    Err(e) => {
+                        self.output.push(Message::System(
+                            format!("Failed to run git diff: {e}"),
+                        ));
+                    }
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Copy(n) => {
+                let n = n.unwrap_or(1);
+                let mut copied = Vec::new();
+                for msg in self.output.messages.iter().rev() {
+                    if let Message::Assistant(text) = msg {
+                        copied.push(text.clone());
+                        if copied.len() >= n {
+                            break;
+                        }
+                    }
+                }
+                if copied.is_empty() {
+                    self.output.push(Message::System(
+                        "No assistant messages to copy.".to_string(),
+                    ));
+                } else {
+                    copied.reverse();
+                    let text = copied.join("\n\n---\n\n");
+                    match crate::clipboard::copy_to_clipboard(&text) {
+                        Ok(()) => {
+                            self.status.set_flash("Copied to clipboard");
+                        }
+                        Err(e) => {
+                            self.output.push(Message::System(
+                                format!("Failed to copy: {e}"),
+                            ));
+                        }
+                    }
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Export(filename) => {
+                let filename = filename.unwrap_or_else(|| "conversation.txt".to_string());
+                let mut content = String::new();
+                for msg in &self.output.messages {
+                    match msg {
+                        Message::User(t) => {
+                            content.push_str("## User\n\n");
+                            content.push_str(t);
+                            content.push_str("\n\n");
+                        }
+                        Message::Assistant(t) => {
+                            content.push_str("## Assistant\n\n");
+                            content.push_str(t);
+                            content.push_str("\n\n");
+                        }
+                        Message::System(t) => {
+                            content.push_str("## System\n\n");
+                            content.push_str(t);
+                            content.push_str("\n\n");
+                        }
+                        _ => {}
+                    }
+                }
+                match std::fs::write(&filename, &content) {
+                    Ok(()) => {
+                        self.output.push(Message::System(
+                            format!("Conversation exported to {filename}"),
+                        ));
+                    }
+                    Err(e) => {
+                        self.output.push(Message::System(
+                            format!("Failed to export: {e}"),
+                        ));
+                    }
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Rename(name) => {
+                if let Some(name) = name {
+                    let _ = self.user_tx.send(UserMessage::Control(
+                        ControlCommand::RenameSession(name.clone()),
+                    ));
+                    self.session_info = name.clone();
+                    self.status.set_flash(format!("Session renamed to \"{name}\""));
+                } else {
+                    self.output.push(Message::System(
+                        "Usage: /rename <name>".to_string(),
+                    ));
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Resume(session) => {
+                if let Some(session) = session {
+                    let _ = self.user_tx.send(UserMessage::Control(
+                        ControlCommand::ResumeSession(session),
+                    ));
+                    self.output.clear();
+                    self.output.push(Message::System("Resuming session...".to_string()));
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                } else {
+                    // List available sessions.
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let proj_dir = claude_config::dirs::project_dir(&cwd);
+                    let sessions_dir = proj_dir.join("sessions");
+                    let mut entries = Vec::new();
+                    if let Ok(rd) = std::fs::read_dir(&sessions_dir) {
+                        for entry in rd.flatten() {
+                            if entry.path().is_dir() {
+                                if let Some(name) = entry.file_name().to_str() {
+                                    entries.push(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                    entries.sort();
+                    entries.reverse();
+                    if entries.is_empty() {
+                        self.output.push(Message::System(
+                            "No previous sessions found.".to_string(),
+                        ));
+                    } else {
+                        let list: String = entries.iter().take(20)
+                            .map(|e| format!("  {e}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.output.push(Message::System(
+                            format!("Available sessions (use /resume <id>):\n{list}"),
+                        ));
+                    }
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                }
+            }
+
+            // ── Configuration ─────────────────────────────────────
+            SlashCommand::Permissions => {
+                self.output.push(Message::System(
+                    "Permission mode: use --allowedTools or settings to configure.\n\
+                     Run `clauderust config show` to see current permissions.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Fast(toggle) => {
+                let new_val = match toggle {
+                    Some(v) => v,
+                    None => {
+                        // Toggle current state (check settings entry).
+                        let current = self.settings.entries.iter()
+                            .find(|e| e.label == "Fast Mode")
+                            .map(|e| e.value == "On")
+                            .unwrap_or(false);
+                        !current
+                    }
+                };
+                if let Some(entry) = self.settings.entries.iter_mut().find(|e| e.label == "Fast Mode") {
+                    entry.value = if new_val { "On".to_string() } else { "Off".to_string() };
+                }
+                self.status.set_flash(format!("Fast mode {}", if new_val { "ON" } else { "OFF" }));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Effort(level) => {
+                let level = level.unwrap_or_else(|| "auto".to_string());
+                self.status.set_flash(format!("Effort: {level}"));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Vim => {
+                let new_vim = !self.input.vim_mode();
+                self.input.set_vim_mode(new_vim);
+                if let Some(entry) = self.settings.entries.iter_mut().find(|e| e.label == "Vim Mode") {
+                    entry.value = if new_vim { "On".to_string() } else { "Off".to_string() };
+                }
+                self.status.set_flash(format!("Vim mode {}", if new_vim { "ON" } else { "OFF" }));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Color(_color) => {
+                self.output.push(Message::System(
+                    "Use /theme to change colours, or /config for full settings.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+
+            // ── Project & Memory ──────────────────────────────────
+            SlashCommand::Init => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let claude_md = cwd.join("CLAUDE.md");
+                if claude_md.exists() {
+                    self.output.push(Message::System(
+                        format!("CLAUDE.md already exists at {}", claude_md.display()),
+                    ));
+                } else {
+                    let template = "# Project Instructions\n\n\
+                        ## Overview\n\n\
+                        Describe your project here.\n\n\
+                        ## Guidelines\n\n\
+                        Add project-specific instructions for Claude.\n";
+                    match std::fs::write(&claude_md, template) {
+                        Ok(()) => {
+                            self.output.push(Message::System(
+                                format!("Created {}", claude_md.display()),
+                            ));
+                        }
+                        Err(e) => {
+                            self.output.push(Message::System(
+                                format!("Failed to create CLAUDE.md: {e}"),
+                            ));
+                        }
+                    }
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Memory => {
+                self.output.push(Message::System(
+                    "Memory files are in ~/.claude/projects/<project>/memory/\n\
+                     Edit MEMORY.md to manage your auto-memory index.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Skills => {
+                if self.skill_items.is_empty() {
+                    self.output.push(Message::System("No skills loaded.".to_string()));
+                } else {
+                    let list: String = self.skill_items.iter()
+                        .map(|(cmd, desc)| format!("  {cmd:<24} {desc}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.output.push(Message::System(
+                        format!("Available skills:\n{list}"),
+                    ));
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Hooks => {
+                self.output.push(Message::System(
+                    "Hook configurations are in .claude/settings.json under the \"hooks\" key.\n\
+                     Hooks run shell commands in response to tool events.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Mcp => {
+                self.output.push(Message::System(
+                    "Use `clauderust mcp list` to see configured MCP servers.\n\
+                     Use `clauderust mcp add` to add a new server.\n\
+                     Use `clauderust mcp remove` to remove a server.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::AddDir(_path) => {
+                self.output.push(Message::System(
+                    "Adding directories is not yet supported in the TUI.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+
+            // ── Advanced ──────────────────────────────────────────
+            SlashCommand::Context => {
+                let total_tokens = self.status.input_tokens + self.status.output_tokens;
+                let max_context = 200_000u64; // typical context window
+                let usage_pct = if max_context > 0 {
+                    (total_tokens as f64 / max_context as f64 * 100.0).min(100.0)
+                } else {
+                    0.0
+                };
+                let bar_width = 40;
+                let filled = (usage_pct / 100.0 * bar_width as f64) as usize;
+                let bar: String = "█".repeat(filled) + &"░".repeat(bar_width - filled);
+                let msg = format!(
+                    "Context Usage: {total_tokens}/{max_context} tokens ({usage_pct:.1}%)\n[{bar}]",
+                );
+                self.output.push(Message::System(msg));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Doctor => {
+                let mut report = String::from("Doctor — Installation Check\n\n");
+                // Version
+                report.push_str(&format!("  Version:     clauderust v{}\n", env!("CARGO_PKG_VERSION")));
+                // Model
+                report.push_str(&format!("  Model:       {}\n", self.status.model));
+                // Config dir
+                let config_dir = claude_config::dirs::claude_dir();
+                report.push_str(&format!("  Config dir:  {}\n", config_dir.display()));
+                report.push_str(&format!("  Config OK:   {}\n", config_dir.exists()));
+                // Git
+                let git_ok = std::process::Command::new("git")
+                    .arg("--version")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                report.push_str(&format!("  Git:         {}\n", if git_ok { "OK" } else { "NOT FOUND" }));
+                self.output.push(Message::System(report));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Feedback(report) => {
+                let msg = if let Some(report) = report {
+                    format!(
+                        "Thank you for your feedback: \"{report}\"\n\
+                         Please also file issues at: https://github.com/anthropics/claude-code/issues"
+                    )
+                } else {
+                    "Submit feedback at: https://github.com/anthropics/claude-code/issues".to_string()
+                };
+                self.output.push(Message::System(msg));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Plan => {
+                // Forward as prompt to agent — it's a skill-like command.
+                return false;
+            }
+            SlashCommand::Tasks => {
+                // Toggle task panel.
+                if self.mode == AppMode::TodoPanel {
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                } else {
+                    self.mode = AppMode::TodoPanel;
+                    self.status.mode = AppMode::TodoPanel;
+                }
+            }
+            SlashCommand::Branch(name) => {
+                let _ = self.user_tx.send(UserMessage::Prompt(
+                    format!("/branch {}", name.unwrap_or_default()),
+                ));
+                self.output.push(Message::System("Branching conversation...".to_string()));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Rewind => {
+                self.output.push(Message::System(
+                    "Rewind is not yet implemented. Use /clear to start fresh.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Btw(question) => {
+                if let Some(q) = question {
+                    // Send as a regular prompt (side question).
+                    self.output.push(Message::User(format!("[btw] {q}")));
+                    self.mode = AppMode::Streaming;
+                    self.status.mode = AppMode::Streaming;
+                    let _ = self.user_tx.send(UserMessage::Prompt(
+                        format!("Quick side question (don't add to main context): {q}"),
+                    ));
+                } else {
+                    self.output.push(Message::System(
+                        "Usage: /btw <question>".to_string(),
+                    ));
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                }
+                return true;
+            }
+            SlashCommand::ReleaseNotes => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let changelog = cwd.join("CHANGELOG.md");
+                if changelog.exists() {
+                    match std::fs::read_to_string(&changelog) {
+                        Ok(content) => {
+                            // Show first ~100 lines.
+                            let preview: String = content.lines().take(100)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            self.output.push(Message::System(preview));
+                        }
+                        Err(e) => {
+                            self.output.push(Message::System(
+                                format!("Failed to read CHANGELOG.md: {e}"),
+                            ));
+                        }
+                    }
+                } else {
+                    self.output.push(Message::System(
+                        "No CHANGELOG.md found in the current directory.".to_string(),
+                    ));
+                }
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::SecurityReview | SlashCommand::PrComments(_) => {
+                // These are skill-based — forward to agent.
+                return false;
+            }
+            SlashCommand::Ide => {
+                self.output.push(Message::System(
+                    "IDE integrations: Claude Code integrates with VS Code via the extension.\n\
+                     Run `clauderust` from your editor's integrated terminal.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::TerminalSetup => {
+                self.output.push(Message::System(
+                    "Terminal Setup:\n\
+                     • Shift+Enter for newlines: works in most terminals\n\
+                     • Configure keybindings in ~/.claude/keybindings.json\n\
+                     • Use /vim to toggle vim mode".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::StatusLine => {
+                self.output.push(Message::System(
+                    "Status line shows: model | tokens | cost | session | mode\n\
+                     Configure in settings.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Upgrade => {
+                self.output.push(Message::System(
+                    "Visit https://console.anthropic.com to manage your plan.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::PrivacySettings => {
+                self.output.push(Message::System(
+                    "Privacy settings can be configured at https://console.anthropic.com/settings".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Desktop => {
+                self.output.push(Message::System(
+                    "Desktop app integration is not yet available for clauderust.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::RemoteControl => {
+                self.output.push(Message::System(
+                    "Use --remote flag when starting clauderust to enable remote control.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+            SlashCommand::Voice => {
+                self.output.push(Message::System(
+                    "Voice input is not yet supported in clauderust.".to_string(),
+                ));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
+
+            // ── Unknown → pass through to agent ───────────────────
+            SlashCommand::Unknown(_) => {
+                return false;
+            }
+        }
+
+        true
     }
 
     /// Install a panic hook that restores the terminal before printing the panic.
@@ -927,6 +1494,15 @@ impl App {
                         .unwrap_or('\u{280B}');
                     let _ = write!(io::stdout(), "\x1b]0;{} Claude Code\x07", spinner_char);
                     let _ = io::stdout().flush();
+                    // Streaming watchdog: if no agent events for 30s, show hint.
+                    if !self.stall_hint_shown {
+                        if let Some(last) = self.last_agent_event {
+                            if last.elapsed() > Duration::from_secs(30) {
+                                self.stall_hint_shown = true;
+                                self.status.set_flash("Response stalled — press Ctrl+C to interrupt");
+                            }
+                        }
+                    }
                 } else {
                     // Reset terminal title when not streaming.
                     let _ = write!(io::stdout(), "\x1b]0;Claude Code\x07");
@@ -1060,47 +1636,14 @@ impl App {
                         }
                     }
                     let text = self.input.text();
-                    // Intercept local slash commands before sending to agent.
-                    let trimmed = text.trim().to_string();
-                    match trimmed.as_str() {
-                        "/quit" | "/exit" => {
-                            self.should_quit = true;
-                            return;
-                        }
-                        "/help" => {
-                            self.input.clear();
-                            self.output.push(Message::System(HELP_TEXT.to_string()));
-                            return;
-                        }
-                        "/model" => {
-                            self.input.clear();
-                            self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
-                            self.mode = AppMode::ModelPicker;
-                            self.status.mode = AppMode::ModelPicker;
-                            return;
-                        }
-                        "/theme" => {
-                            self.input.clear();
-                            self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
-                            self.mode = AppMode::ThemePicker;
-                            self.status.mode = AppMode::ThemePicker;
-                            return;
-                        }
-                        "/config" => {
-                            self.input.clear();
-                            self.settings = SettingsState::default();
-                            self.mode = AppMode::Settings;
-                            self.status.mode = AppMode::Settings;
-                            return;
-                        }
-                        _ => {}
-                    }
                     if !text.trim().is_empty() {
                         let text = self.input.submit();
-                        self.output.push(Message::User(text.clone()));
-                        self.mode = AppMode::Streaming;
-                        self.status.mode = AppMode::Streaming;
-                        let _ = self.user_tx.send(text);
+                        if !self.dispatch_slash(&text) {
+                            self.output.push(Message::User(text.clone()));
+                            self.mode = AppMode::Streaming;
+                            self.status.mode = AppMode::Streaming;
+                            let _ = self.user_tx.send(UserMessage::Prompt(text));
+                        }
                     }
                     return;
                 }
@@ -1628,37 +2171,12 @@ impl App {
         match self.mode {
             AppMode::Input => {
                 if let Some(text) = self.input.handle_key(key) {
-                    // Apply local slash command dispatch (same logic as Action::Submit).
-                    match text.trim() {
-                        "/quit" | "/exit" => { self.should_quit = true; return; }
-                        "/help" => {
-                            self.output.push(Message::System(HELP_TEXT.to_string()));
-                            return;
-                        }
-                        "/model" => {
-                            self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
-                            self.mode = AppMode::ModelPicker;
-                            self.status.mode = AppMode::ModelPicker;
-                            return;
-                        }
-                        "/theme" => {
-                            self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
-                            self.mode = AppMode::ThemePicker;
-                            self.status.mode = AppMode::ThemePicker;
-                            return;
-                        }
-                        "/config" => {
-                            self.settings = SettingsState::default();
-                            self.mode = AppMode::Settings;
-                            self.status.mode = AppMode::Settings;
-                            return;
-                        }
-                        _ => {}
+                    if !self.dispatch_slash(&text) {
+                        self.output.push(Message::User(text.clone()));
+                        self.mode = AppMode::Streaming;
+                        self.status.mode = AppMode::Streaming;
+                        let _ = self.user_tx.send(UserMessage::Prompt(text));
                     }
-                    self.output.push(Message::User(text.clone()));
-                    self.mode = AppMode::Streaming;
-                    self.status.mode = AppMode::Streaming;
-                    let _ = self.user_tx.send(text);
                 }
                 // Check if autocomplete should trigger.
                 let text = self.input.text();
@@ -1686,45 +2204,13 @@ impl App {
             }
             AppMode::Autocomplete => {
                 if let Some(text) = self.input.handle_key(key) {
-                    // User submitted - close autocomplete first.
                     self.autocomplete = None;
-                    // Intercept local slash commands (same as Action::Submit path).
-                    match text.trim() {
-                        "/quit" | "/exit" => { self.should_quit = true; return; }
-                        "/model" => {
-                            self.input.clear();
-                            self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
-                            self.mode = AppMode::ModelPicker;
-                            self.status.mode = AppMode::ModelPicker;
-                            return;
-                        }
-                        "/theme" => {
-                            self.input.clear();
-                            self.theme_picker = Some(ThemePickerState::new(self.colors.clone()));
-                            self.mode = AppMode::ThemePicker;
-                            self.status.mode = AppMode::ThemePicker;
-                            return;
-                        }
-                        "/config" => {
-                            self.input.clear();
-                            self.settings = SettingsState::default();
-                            self.mode = AppMode::Settings;
-                            self.status.mode = AppMode::Settings;
-                            return;
-                        }
-                        "/help" => {
-                            self.input.clear();
-                            self.output.push(Message::System(HELP_TEXT.to_string()));
-                            self.mode = AppMode::Input;
-                            self.status.mode = AppMode::Input;
-                            return;
-                        }
-                        _ => {}
+                    if !self.dispatch_slash(&text) {
+                        self.mode = AppMode::Streaming;
+                        self.status.mode = AppMode::Streaming;
+                        self.output.push(Message::User(text.clone()));
+                        let _ = self.user_tx.send(UserMessage::Prompt(text));
                     }
-                    self.mode = AppMode::Streaming;
-                    self.status.mode = AppMode::Streaming;
-                    self.output.push(Message::User(text.clone()));
-                    let _ = self.user_tx.send(text);
                     return;
                 }
                 // Update filter based on current input.
@@ -1869,12 +2355,15 @@ impl App {
 
     /// Handle an event from the agent layer.
     fn handle_agent_event(&mut self, event: AgentEvent) {
+        self.last_agent_event = Some(Instant::now());
+        self.stall_hint_shown = false;
         match event {
             AgentEvent::AssistantText(text) => {
                 self.output.append_streaming(&text);
             }
             AgentEvent::AssistantDone => {
                 self.output.finish_streaming();
+                self.last_agent_event = None;
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
@@ -2172,7 +2661,11 @@ impl App {
             ]),
             Line::raw(String::new()),
             Line::styled(
-                "  Ctrl+C to interrupt \u{2022} Ctrl+D to exit".to_string(),
+                "  Ctrl+C to interrupt \u{2022} Ctrl+D to exit \u{2022} Ctrl+Alt+C copy mode".to_string(),
+                Style::default().fg(self.colors.dim),
+            ),
+            Line::styled(
+                "  PageUp/PageDown to scroll \u{2022} Home/End to jump".to_string(),
                 Style::default().fg(self.colors.dim),
             ),
         ];

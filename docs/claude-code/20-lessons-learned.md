@@ -110,3 +110,20 @@
 - `lipo -create arm64_bin x86_64_bin -output universal_bin` — one command, no flags needed
 - Build both targets first with `cargo build --release --target`, then lipo at the end
 - Universal binary is roughly the sum of both architectures in size
+
+## TUI Stability Fix (2026-03-18)
+
+### Ratatui `Wrap` vs line count mismatch
+- `Paragraph` with `Wrap { trim: false }` renders more visual lines than `lines.len()` — each long logical line wraps to multiple screen rows
+- Using logical line count for scroll clamping means `max_scroll` is too small → user cannot scroll to see all content → TUI appears "stuck"
+- Fix: compute wrapped line count using `unicode_width::UnicodeWidthStr::width()` per span, dividing by viewport width
+- This is an approximation (ratatui does word-boundary wrapping) but close enough for scroll bounds
+
+### u16 scroll overflow
+- `scroll_offset: u16` maxes at 65535 — easily exceeded in long conversations with tool output
+- Upgrade to `u32` is trivial since ratatui's `.scroll()` still takes `u16` but we clamp before passing
+
+### Streaming watchdog pattern
+- If `AssistantDone` event never arrives (network drop, agent crash), TUI stays in `Streaming` mode forever with no user feedback
+- Track `last_agent_event: Option<Instant>` and check elapsed time on each tick — show flash hint after 30s of silence
+- Reset timestamp on every agent event; clear on `AssistantDone`
