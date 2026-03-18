@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.2] - 2026-03-18
+
+### Added
+- **OAuth authentication**: auto-detect Claude Code OAuth token from macOS Keychain and CLIProxyAPI auth files, call Anthropic API directly with Bearer auth
+- **`clauderust login`**: OAuth PKCE browser flow via claude.ai — stores token in macOS Keychain
+- **`clauderust logout`**: remove stored credentials from Keychain
+- **`ClientAuthMethod::Bearer`**: auth-method-aware HTTP client with correct headers for OAuth tokens (`anthropic-beta`, `?beta=true`, `x-app`, system prompt injection)
+
+### Fixed
+- **default model**: `claude-sonnet-4-6-20250414` → `claude-sonnet-4-20250514` (correct API model ID)
+- **TLS**: switched from `rustls` to `native-tls` for better compatibility
+- **session_list borrow**: fixed pre-existing `tid` move error in claude-ui
+
+### Security
+- OAuth tokens require Claude Code system prompt prefix — API validates this server-side
+
 ## [0.12.1] - 2026-03-18
 
 ### Fixed

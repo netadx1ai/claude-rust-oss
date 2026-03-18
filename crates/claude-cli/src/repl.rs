@@ -19,6 +19,7 @@ use claude_api::client::{AnthropicClient, ClientConfig};
 use claude_api::request::SystemPrompt;
 use claude_api::{RetryConfig, ToolDefinition};
 use claude_config::auth::resolve_auth;
+use claude_config::claude_md::discover_claude_md;
 use claude_config::dirs;
 use claude_config::env::EnvVars;
 use claude_config::models::{default_model, ModelId};
@@ -29,7 +30,9 @@ use claude_core::conversation::Conversation;
 use claude_core::events::{self, AgentEvent};
 use claude_core::{RelayConfig, start_remote_host};
 use claude_permissions::PermissionChecker;
-use claude_prompt::builder::enrich_tool_description;
+use claude_prompt::builder::{PromptBuildParams, enrich_tool_description};
+use claude_prompt::context::build_system_reminder;
+use claude_prompt::git_status::capture_git_status;
 use claude_skills::hooks::HookRunner;
 use claude_skills::loader::{load_project_skills, load_user_skills};
 use claude_skills::registry::register_builtin_skills;
@@ -37,6 +40,7 @@ use claude_tools::ToolPromptContext;
 use claude_tui::app::App;
 use claude_tui::events::AgentEvent as TuiAgentEvent;
 use claude_tui::permission::PermissionResponse;
+use claude_tui::slash::{ControlCommand, UserMessage};
 use claude_tui::theme::Theme;
 
 use crate::cli::Cli;
@@ -63,9 +67,9 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     debug!(?settings, "merged settings");
 
     // -- 3. Resolve authentication -------------------------------------------
-    let auth = resolve_auth().context(
+    let auth = resolve_auth().await.context(
         "no authentication credentials found. Set CC_API_KEY, \
-         CC_SESSION_TOKEN, or authenticate via OAuth.",
+         CC_SESSION_TOKEN, or run `clauderust login`.",
     )?;
     info!(method = ?auth.method, "authenticated");
 
@@ -75,8 +79,13 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
         .unwrap_or_else(|| "https://api.anthropic.com".to_string());
     debug!(base_url = %base_url, "resolved API base URL");
 
+    let auth_method = match auth.method {
+        claude_config::auth::AuthMethod::ApiKey => claude_api::ClientAuthMethod::ApiKey,
+        _ => claude_api::ClientAuthMethod::Bearer,
+    };
     let api_client = Arc::new(AnthropicClient::new(ClientConfig {
-        api_key: auth.header_value(),
+        api_key: auth.token.clone(),
+        auth_method,
         base_url,
         ..ClientConfig::default()
     }));
@@ -85,19 +94,37 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     let model = resolve_model(cli, &settings);
     info!(model = %model, "using model");
 
-    // -- 6. System prompt ----------------------------------------------------
-    let mut system_prompt = if let Some(ref custom) = cli.system_prompt {
-        custom.clone()
-    } else {
-        "You are Claude, an AI assistant by Anthropic. Be helpful, harmless, and honest."
-            .to_string()
+    // -- 6. Gather context for system prompt (built in step 8b after tools/skills)
+    let os_version = {
+        let uname = std::process::Command::new("uname").arg("-rs").output().ok();
+        uname
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| format!("{} {}", std::env::consts::OS, std::env::consts::ARCH))
     };
 
-    // Append additional text after the system prompt if requested.
-    if let Some(ref append) = cli.append_system_prompt {
-        system_prompt.push('\n');
-        system_prompt.push_str(append);
-    }
+    let is_git_repo = std::process::Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(&cwd)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    // Discover CLAUDE.md files (user, project, local, managed).
+    let claude_md_files = discover_claude_md(&cwd).unwrap_or_default();
+
+    // Capture git status snapshot for system-reminder injection.
+    let git_status = capture_git_status(&cwd);
+
+    // Read auto-memory content from the project memory directory.
+    let memory_dir = dirs::project_memory_dir(&_proj_dir);
+    let memory_dir_str = memory_dir.display().to_string();
+    let memory_file_exists = memory_dir.join("MEMORY.md").exists();
+    let auto_memory = if memory_file_exists {
+        std::fs::read_to_string(memory_dir.join("MEMORY.md")).ok()
+    } else {
+        None
+    };
 
     // -- 7. Theme ------------------------------------------------------------
     let theme: Theme = settings.theme.map(Theme::from).unwrap_or_default();
@@ -160,7 +187,7 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     // user_tx  -> user_rx   : user text from TUI to agent task
     // tui_tx   -> tui_rx    : TuiAgentEvent from agent task to TUI
     // perm_tx  -> _perm_rx  : permission responses from TUI to agent
-    let (user_tx, mut user_rx) = mpsc::unbounded_channel::<String>();
+    let (user_tx, mut user_rx) = mpsc::unbounded_channel::<UserMessage>();
     let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
     let (perm_tx, mut perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
 
@@ -208,7 +235,7 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                         tokio::spawn(async move {
                             let mut rx = relay_input_rx;
                             while let Some(text) = rx.recv().await {
-                                let _ = user_tx_fwd.send(text);
+                                let _ = user_tx_fwd.send(UserMessage::Prompt(text));
                             }
                         });
                         (Some(session_id), Some(server), Some(tee_tx))
@@ -253,7 +280,70 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
         .into_iter()
         .map(|s| (format!("/{}", s.name), s.description.clone()))
         .collect();
-    app.set_skill_items(skill_items);
+    app.set_skill_items(skill_items.clone());
+
+    // -- 14b. Build the full system prompt (after tools + skills are known) ----
+    //
+    // We deferred system prompt construction until here so that tool_names and
+    // skill descriptions can be populated from the registries.
+    let system_prompt = if let Some(ref custom) = cli.system_prompt {
+        custom.clone()
+    } else {
+        let tool_names: Vec<String> = tool_definitions.iter().map(|t| t.name.clone()).collect();
+
+        let prompt_params = PromptBuildParams {
+            tool_names,
+            model: model.clone(),
+            mcp_instructions: Vec::new(),
+            settings: settings.clone(),
+            brief_mode: false,
+            auto_memory: auto_memory.clone(),
+            language: None,
+            output_style: None,
+            scratchpad: None,
+            cwd: cwd.display().to_string(),
+            is_git_repo,
+            platform: std::env::consts::OS.to_string(),
+            shell: shell_name.clone(),
+            os_version: os_version.clone(),
+            include_git_instructions: true,
+            git_co_author_line: None,
+            git_pr_footer: None,
+            sotto_voce: true,
+            fork_context: None,
+            memory_dir: memory_dir_str.clone(),
+            memory_file_exists,
+            skill_descriptions: skill_items.clone(),
+        };
+
+        let blocks = claude_prompt::build_system_prompt(&prompt_params);
+        let mut prompt_text: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n\n");
+
+        // Append system-reminder context (CLAUDE.md, git status, date).
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let reminder = build_system_reminder(
+            &claude_md_files,
+            git_status.as_deref(),
+            &today,
+        );
+        prompt_text.push_str("\n\n");
+        prompt_text.push_str(&reminder);
+
+        prompt_text
+    };
+
+    // Append additional text after the system prompt if requested.
+    let system_prompt = if let Some(ref append) = cli.append_system_prompt {
+        format!("{}\n{}", system_prompt, append)
+    } else {
+        system_prompt
+    };
+
+    info!(
+        prompt_len = system_prompt.len(),
+        "assembled system prompt ({} chars)",
+        system_prompt.len()
+    );
 
     // If there is an initial prompt, display it and switch to streaming mode.
     let initial_prompt = cli.prompt.clone();
@@ -365,14 +455,101 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
         // If an initial prompt was given on the CLI, process it immediately.
         let mut pending_first = initial_prompt.clone();
 
+        // Mutable model that can be changed mid-session via /model.
+        let mut current_model = model.to_string();
+
         loop {
             // Get the next user message.
-            let user_text = if let Some(text) = pending_first.take() {
-                text
+            let user_msg = if let Some(text) = pending_first.take() {
+                UserMessage::Prompt(text)
             } else {
                 match user_rx.recv().await {
-                    Some(text) => text,
+                    Some(msg) => msg,
                     None => break, // TUI closed
+                }
+            };
+
+            // Handle control commands that mutate agent-side state.
+            let user_text = match user_msg {
+                UserMessage::Prompt(text) => text,
+                UserMessage::Control(ctrl) => {
+                    match ctrl {
+                        ControlCommand::ClearConversation => {
+                            conversation = Conversation::new(
+                                uuid::Uuid::new_v4().to_string(),
+                            );
+                            info!("conversation cleared");
+                        }
+                        ControlCommand::ResumeSession(session_id_or_name) => {
+                            let proj_dir = dirs::project_dir(&cwd);
+                            let session_dir = dirs::session_dir(&proj_dir, &session_id_or_name);
+                            let cwd_str = cwd.to_string_lossy().to_string();
+                            match claude_config::SessionStore::open(&session_dir, &cwd_str) {
+                                Ok(store) => {
+                                    match store.read_all() {
+                                        Ok(messages) => {
+                                            let new_conv = Conversation::new(session_id_or_name.clone());
+                                            conversation = new_conv;
+                                            for msg in &messages {
+                                                match msg.role {
+                                                    claude_config::session::MessageRole::User => {
+                                                        if let Some(text) = msg.content.as_str() {
+                                                            conversation.push_user(text);
+                                                        }
+                                                    }
+                                                    claude_config::session::MessageRole::Assistant => {
+                                                        if let Some(text) = msg.content.as_str() {
+                                                            conversation.push_assistant(
+                                                                claude_api::types::Message::assistant(text),
+                                                            );
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            info!(
+                                                session = %session_id_or_name,
+                                                message_count = messages.len(),
+                                                "resumed session"
+                                            );
+                                        }
+                                        Err(e) => {
+                                            tracing::error!("failed to read session: {e}");
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!("failed to open session {session_id_or_name}: {e}");
+                                }
+                            }
+                        }
+                        ControlCommand::RenameSession(name) => {
+                            info!(name = %name, "session renamed");
+                            // Session metadata rename is a future enhancement.
+                        }
+                        ControlCommand::ChangeModel(new_model) => {
+                            current_model = new_model.clone();
+                            info!(model = %new_model, "model changed mid-session");
+                        }
+                        ControlCommand::CompactConversation(focus) => {
+                            let msg_count_before = conversation.messages().len();
+                            conversation.compact(focus.as_deref());
+                            let msg_count_after = conversation.messages().len();
+                            info!(
+                                before = msg_count_before,
+                                after = msg_count_after,
+                                "compacted conversation"
+                            );
+                            let _ = tui_tx.send(TuiAgentEvent::AssistantText(
+                                format!(
+                                    "Conversation compacted: {} → {} messages.",
+                                    msg_count_before, msg_count_after
+                                ),
+                            ));
+                            let _ = tui_tx.send(TuiAgentEvent::AssistantDone);
+                        }
+                    }
+                    continue; // Don't run agent loop for control commands.
                 }
             };
 
@@ -408,7 +585,7 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
 
             // Build the AgentLoop config for this turn.
             let turn_config = AgentLoopConfig {
-                model: model.to_string(),
+                model: current_model.clone(),
                 max_turns: 0, // unlimited
                 system_prompt: SystemPrompt::Text(system_prompt.clone()),
                 tool_definitions: tool_definitions.clone(),

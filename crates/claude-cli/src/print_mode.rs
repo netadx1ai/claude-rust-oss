@@ -40,14 +40,18 @@ pub async fn run(cli: &Cli, _permission_mode: PermissionMode) -> Result<()> {
     let settings = &settings_mgr.merged;
 
     // ── Auth & client ───────────────────────────────────────────
-    let auth = resolve_auth().context("authentication required for print mode")?;
-    // Prefer ANTHROPIC_BASE_URL env var, then settings, then default.
+    let auth = resolve_auth().await.context("authentication required for print mode")?;
     let base_url = EnvVars::api_base_url()
         .or_else(|| settings.api_base_url.clone())
         .unwrap_or_else(|| "https://api.anthropic.com".to_string());
     debug!(base_url = %base_url, "resolved API base URL");
+    let auth_method = match auth.method {
+        claude_config::auth::AuthMethod::ApiKey => claude_api::ClientAuthMethod::ApiKey,
+        _ => claude_api::ClientAuthMethod::Bearer,
+    };
     let client = AnthropicClient::new(ClientConfig {
-        api_key: auth.header_value(),
+        api_key: auth.token.clone(),
+        auth_method,
         base_url,
         ..ClientConfig::default()
     });
@@ -62,20 +66,82 @@ pub async fn run(cli: &Cli, _permission_mode: PermissionMode) -> Result<()> {
     };
 
     // ── System prompt ───────────────────────────────────────────
-    // Note: --system-prompt-file is resolved earlier in cli.rs into
-    // cli.system_prompt, so we only need to check system_prompt here.
-    let mut system_prompt = cli
-        .system_prompt
-        .clone()
-        .unwrap_or_default();
-
-    // Append additional text after the system prompt if requested.
-    if let Some(ref append) = cli.append_system_prompt {
-        if !system_prompt.is_empty() {
-            system_prompt.push('\n');
+    // Use the full prompt builder for rich context, matching the REPL.
+    let system_prompt = if let Some(ref custom) = cli.system_prompt {
+        let mut sp = custom.clone();
+        if let Some(ref append) = cli.append_system_prompt {
+            sp.push('\n');
+            sp.push_str(append);
         }
-        system_prompt.push_str(append);
-    }
+        sp
+    } else {
+        use claude_config::claude_md::discover_claude_md;
+        use claude_prompt::builder::PromptBuildParams;
+        use claude_prompt::context::build_system_reminder;
+        use claude_prompt::git_status::capture_git_status;
+
+        let os_version = std::process::Command::new("uname").arg("-rs").output().ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| std::env::consts::OS.to_string());
+        let is_git_repo = std::process::Command::new("git")
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(&cwd)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let shell_name = std::env::var("SHELL")
+            .unwrap_or_else(|_| "/bin/sh".to_string())
+            .rsplit('/').next().unwrap_or("sh").to_string();
+        let proj_dir = claude_config::dirs::project_dir(&cwd);
+        let memory_dir = claude_config::dirs::project_memory_dir(&proj_dir);
+        let memory_file_exists = memory_dir.join("MEMORY.md").exists();
+        let auto_memory = if memory_file_exists {
+            std::fs::read_to_string(memory_dir.join("MEMORY.md")).ok()
+        } else { None };
+
+        let params = PromptBuildParams {
+            tool_names: vec![],
+            model: model.clone(),
+            mcp_instructions: vec![],
+            settings: settings.clone(),
+            brief_mode: false,
+            auto_memory,
+            language: None,
+            output_style: None,
+            scratchpad: None,
+            cwd: cwd.display().to_string(),
+            is_git_repo,
+            platform: std::env::consts::OS.to_string(),
+            shell: shell_name,
+            os_version,
+            include_git_instructions: false,
+            git_co_author_line: None,
+            git_pr_footer: None,
+            sotto_voce: true,
+            fork_context: None,
+            memory_dir: memory_dir.display().to_string(),
+            memory_file_exists,
+            skill_descriptions: vec![],
+        };
+
+        let blocks = claude_prompt::build_system_prompt(&params);
+        let mut sp: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n\n");
+
+        // Append system-reminder context.
+        let claude_md_files = discover_claude_md(&cwd).unwrap_or_default();
+        let git_status = capture_git_status(&cwd);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let reminder = build_system_reminder(&claude_md_files, git_status.as_deref(), &today);
+        sp.push_str("\n\n");
+        sp.push_str(&reminder);
+
+        if let Some(ref append) = cli.append_system_prompt {
+            sp.push('\n');
+            sp.push_str(append);
+        }
+        sp
+    };
 
     // ── Build request ───────────────────────────────────────────
     let request = MessagesRequestBuilder::new(model.as_str(), 16_000)

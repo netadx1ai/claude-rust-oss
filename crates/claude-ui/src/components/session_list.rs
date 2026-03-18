@@ -24,6 +24,7 @@ pub fn SessionList(state: AppState) -> Element {
             for session in sessions.iter() {
                 {
                     let tid = session.thread_id.clone();
+                    let tid_for_click = tid.clone();
                     let thread_id_short = if tid.len() >= 8 {
                         format!("{}...", &tid[..8])
                     } else {
@@ -36,7 +37,7 @@ pub fn SessionList(state: AppState) -> Element {
                             key: "{tid}",
                             class: "session-item",
                             onclick: move |_| {
-                                st2.active_thread_id.set(Some(tid.clone()));
+                                st2.active_thread_id.set(Some(tid_for_click.clone()));
                                 st2.messages.write().clear();
                             },
                             div { class: "session-id", "{thread_id_short}" }

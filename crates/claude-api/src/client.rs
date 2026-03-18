@@ -47,11 +47,23 @@ fn parse_api_error(status: u16, body: &str) -> crate::error::ApiError {
     }
 }
 
+/// The authentication method used by the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClientAuthMethod {
+    /// Direct API key — sent as `x-api-key` header.
+    #[default]
+    ApiKey,
+    /// OAuth / session token — sent as `Authorization: Bearer <token>` header.
+    Bearer,
+}
+
 /// Configuration for the Anthropic API client.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// The API key or OAuth token.
+    /// The API key or OAuth token value (raw, without "Bearer " prefix).
     pub api_key: String,
+    /// How to send the credential in HTTP headers.
+    pub auth_method: ClientAuthMethod,
     /// The base URL for the API (default: <https://api.anthropic.com>).
     pub base_url: String,
     /// The API version header value.
@@ -64,6 +76,7 @@ impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             api_key: String::new(),
+            auth_method: ClientAuthMethod::default(),
             base_url: "https://api.anthropic.com".to_string(),
             api_version: "2023-06-01".to_string(),
             betas: Vec::new(),
@@ -101,19 +114,58 @@ impl AnthropicClient {
         &self.config.base_url
     }
 
+    /// Apply authentication headers based on the configured auth method.
+    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.config.auth_method {
+            ClientAuthMethod::ApiKey => {
+                let mut r = req.header("x-api-key", &self.config.api_key);
+                // Also send Authorization for proxies/local APIs that expect it.
+                if !self.config.api_key.is_empty() {
+                    r = r.header("authorization", format!("Bearer {}", self.config.api_key));
+                }
+                r
+            }
+            ClientAuthMethod::Bearer => {
+                req.header("authorization", format!("Bearer {}", self.config.api_key))
+                    // Required beta flags for OAuth token authentication
+                    // (matches CLIProxyAPI's applyClaudeHeaders).
+                    .header(
+                        "anthropic-beta",
+                        "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14",
+                    )
+                    .header("anthropic-dangerous-direct-browser-access", "true")
+                    .header("x-app", "cli")
+                    .header("user-agent", "claude-cli/2.1.75 (external, cli)")
+                    .header("x-stainless-package-version", "0.74.0")
+                    .header("x-stainless-runtime", "node")
+                    .header("x-stainless-lang", "js")
+                    .header("x-stainless-arch", "arm64")
+                    .header("x-stainless-os", "MacOS")
+                    .header("x-stainless-retry-count", "0")
+                    .header("x-stainless-timeout", "600")
+            }
+        }
+    }
+
+    /// Build the messages endpoint URL, appending `?beta=true` for OAuth.
+    fn messages_url(&self) -> String {
+        let base = format!("{}/v1/messages", self.config.base_url);
+        if self.config.auth_method == ClientAuthMethod::Bearer {
+            format!("{base}?beta=true")
+        } else {
+            base
+        }
+    }
+
     /// Send a messages request and return the full response (non-streaming).
     pub async fn messages(&self, request: &MessagesRequest) -> Result<Message, Error> {
-        let url = format!("{}/v1/messages", self.config.base_url);
-        let mut req = self
+        let url = self.messages_url();
+        let req = self
             .http
             .post(&url)
-            .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", &self.config.api_version)
             .header("content-type", "application/json");
-        // Also send Authorization header for proxies/local APIs that expect it.
-        if !self.config.api_key.is_empty() {
-            req = req.header("authorization", format!("Bearer {}", self.config.api_key));
-        }
+        let req = self.apply_auth(req);
         let resp = req
             .json(request)
             .send()
@@ -130,27 +182,113 @@ impl AnthropicClient {
         Ok(message)
     }
 
+    /// For OAuth Bearer tokens, prepare the request body to match what
+    /// Claude Code / CLIProxyAPI sends (thinking injection, system prompt,
+    /// max_tokens constraints).
+    fn prepare_oauth_body(&self, body: &mut serde_json::Value) {
+        if self.config.auth_method != ClientAuthMethod::Bearer {
+            return;
+        }
+
+        let obj = match body.as_object_mut() {
+            Some(o) => o,
+            None => return,
+        };
+
+        // Inject Claude Code system prompt prefix (required by the API for OAuth tokens).
+        // CLIProxyAPI's checkSystemInstructions() does the same.
+        const CC_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+        let system_block = serde_json::json!([{"type": "text", "text": CC_SYSTEM}]);
+        match obj.get("system") {
+            None => {
+                obj.insert("system".to_string(), system_block);
+            }
+            Some(s) if s.is_string() => {
+                let user_system = s.as_str().unwrap_or("").to_string();
+                obj.insert(
+                    "system".to_string(),
+                    serde_json::json!([
+                        {"type": "text", "text": CC_SYSTEM},
+                        {"type": "text", "text": user_system}
+                    ]),
+                );
+            }
+            Some(s) if s.is_array() => {
+                let arr = s.as_array().unwrap();
+                let first_text = arr.first()
+                    .and_then(|b| b.get("text"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("");
+                if first_text != CC_SYSTEM {
+                    let mut new_arr = vec![serde_json::json!({"type": "text", "text": CC_SYSTEM})];
+                    new_arr.extend(arr.iter().cloned());
+                    obj.insert("system".to_string(), serde_json::Value::Array(new_arr));
+                }
+            }
+            _ => {}
+        }
+
+        // Inject thinking config if not already present.
+        if !obj.contains_key("thinking") {
+            obj.insert(
+                "thinking".to_string(),
+                serde_json::json!({
+                    "type": "enabled",
+                    "budget_tokens": 10000
+                }),
+            );
+        }
+
+        // Ensure max_tokens > thinking.budget_tokens.
+        if let Some(thinking) = obj.get("thinking").cloned() {
+            if thinking.get("type").and_then(|v| v.as_str()) == Some("enabled") {
+                let budget = thinking
+                    .get("budget_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let max_tokens = obj
+                    .get("max_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if max_tokens <= budget {
+                    obj.insert(
+                        "max_tokens".to_string(),
+                        serde_json::Value::Number((budget + 4000).into()),
+                    );
+                }
+            }
+        }
+
+        // Inject metadata.user_id if not present.
+        if !obj.contains_key("metadata") {
+            obj.insert(
+                "metadata".to_string(),
+                serde_json::json!({ "user_id": "clauderust" }),
+            );
+        }
+    }
+
     /// Send a messages request and return a streaming SSE response.
     pub async fn messages_stream(
         &self,
         request: &MessagesRequest,
     ) -> Result<SseStream, Error> {
-        let url = format!("{}/v1/messages", self.config.base_url);
+        let url = self.messages_url();
         let mut req_body = serde_json::to_value(request)
             .map_err(Error::Serialization)?;
         req_body.as_object_mut()
             .expect("request should be an object")
             .insert("stream".to_string(), serde_json::Value::Bool(true));
 
-        let mut req = self
+        // For OAuth, inject thinking config and ensure constraints.
+        self.prepare_oauth_body(&mut req_body);
+
+        let req = self
             .http
             .post(&url)
-            .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", &self.config.api_version)
             .header("content-type", "application/json");
-        if !self.config.api_key.is_empty() {
-            req = req.header("authorization", format!("Bearer {}", self.config.api_key));
-        }
+        let req = self.apply_auth(req);
         let resp = req
             .json(&req_body)
             .send()
