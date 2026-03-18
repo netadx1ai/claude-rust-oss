@@ -288,6 +288,306 @@ impl Tool for GrepTool {
 
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReadFileState, Tool, ToolContext};
+    use claude_permissions::checker::PermissionChecker;
+    use claude_permissions::PermissionMode;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_context(cwd: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: cwd.to_path_buf(),
+            permission_checker: Arc::new(PermissionChecker::new(
+                PermissionMode::BypassPermissions,
+                vec![],
+            )),
+            abort_signal: Arc::new(AtomicBool::new(false)),
+            read_file_state: Arc::new(RwLock::new(ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(HashMap::new())),
+            session_id: "test-session".to_string(),
+            os: "test".to_string(),
+            shell: "bash".to_string(),
+            preferred_shell: None,
+            agent_spawner: None,
+            denied_path_patterns: vec![],
+            mcp_manager: None,
+            token_saver: false,
+            skill_registry: None,
+        }
+    }
+
+    /// Returns true if ripgrep is available; used to skip tests gracefully.
+    fn rg_available() -> bool {
+        which::which("rg").is_ok()
+            || ["/usr/local/bin/rg", "/usr/bin/rg", "/opt/homebrew/bin/rg"]
+                .iter()
+                .any(|p| std::path::Path::new(p).exists())
+    }
+
+    // ── make_paths_relative ──────────────────────────────────────────────
+
+    #[test]
+    fn test_make_paths_relative_strips_prefix() {
+        let cwd = std::path::Path::new("/home/user/project");
+        let output = "/home/user/project/src/main.rs\n/home/user/project/src/lib.rs\n";
+        let result = make_paths_relative(output, cwd);
+        assert!(result.contains("src/main.rs"));
+        assert!(result.contains("src/lib.rs"));
+        assert!(!result.contains("/home/user/project/src/main.rs"));
+    }
+
+    #[test]
+    fn test_make_paths_relative_outside_cwd_unchanged() {
+        let cwd = std::path::Path::new("/home/user/project");
+        let output = "/etc/hosts\n";
+        let result = make_paths_relative(output, cwd);
+        assert!(result.contains("/etc/hosts"));
+    }
+
+    // ── sort_files_by_mtime ──────────────────────────────────────────────
+
+    #[test]
+    fn test_sort_files_by_mtime_empty() {
+        let result = sort_files_by_mtime("");
+        assert_eq!(result.trim(), "");
+    }
+
+    // ── validate_input ───────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_validate_input_empty_pattern_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({ "pattern": "" });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_valid_pattern_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({ "pattern": "hello" });
+        assert!(tool.validate_input(&input, &ctx).await.is_ok());
+    }
+
+    // ── execute ──────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_grep_content_mode_finds_match() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("target.txt"),
+            "apple\nbanana\ncherry\n",
+        )
+        .unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "banana",
+            "path": tmp.path().to_str().unwrap(),
+            "output_mode": "content"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("banana"), "expected 'banana' in output, got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_grep_files_with_matches_mode() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("match.txt"), "hello world\n").unwrap();
+        std::fs::write(tmp.path().join("no_match.txt"), "no content\n").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "hello",
+            "path": tmp.path().to_str().unwrap(),
+            "output_mode": "files_with_matches"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("match.txt"), "should find match.txt, got: {text}");
+                assert!(!text.contains("no_match.txt"), "should not find no_match.txt");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_grep_count_mode() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("count_test.txt"),
+            "cat\ndog\ncat\nbird\ncat\n",
+        )
+        .unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "cat",
+            "path": tmp.path().to_str().unwrap(),
+            "output_mode": "count"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("3") || text.contains("count_test.txt"),
+                    "expected count output, got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_grep_case_insensitive() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("ci.txt"), "Hello World\n").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "hello",
+            "path": tmp.path().to_str().unwrap(),
+            "output_mode": "content",
+            "-i": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Hello World"), "case-insensitive match should find it, got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_grep_no_matches_returns_no_matches() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("empty_search.txt"), "some text here\n").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "xyzzy_not_present_12345",
+            "path": tmp.path().to_str().unwrap()
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(
+                    text.contains("No matches"),
+                    "expected 'No matches', got: {text}"
+                );
+            }
+            other => panic!("expected Text for no matches, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_grep_context_lines() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("ctx.txt"),
+            "before1\nbefore2\ntarget_line\nafter1\nafter2\n",
+        )
+        .unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "target_line",
+            "path": tmp.path().to_str().unwrap(),
+            "output_mode": "content",
+            "-C": 2
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("target_line"), "should contain target_line");
+                assert!(text.contains("before2"), "should contain context before");
+                assert!(text.contains("after1"), "should contain context after");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_grep_head_limit_pagination() {
+        if !rg_available() {
+            eprintln!("Skipping grep test: ripgrep not available");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // Create multiple files that all match
+        for i in 0..5 {
+            std::fs::write(
+                tmp.path().join(format!("file{i}.txt")),
+                "search_term here\n",
+            )
+            .unwrap();
+        }
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GrepTool;
+        let input = serde_json::json!({
+            "pattern": "search_term",
+            "path": tmp.path().to_str().unwrap(),
+            "output_mode": "files_with_matches",
+            "head_limit": 2
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                // Should only show 2 entries plus a note
+                let file_lines: Vec<&str> = text.lines()
+                    .filter(|l| l.ends_with(".txt"))
+                    .collect();
+                assert!(file_lines.len() <= 2, "head_limit should cap at 2, got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+}
+
 /// Find the ripgrep binary.
 fn find_ripgrep() -> Result<PathBuf> {
     // Try the PATH first.

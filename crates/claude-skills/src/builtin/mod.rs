@@ -498,3 +498,126 @@ pub fn compact_skill() -> Skill {
         prompt: String::new(), // Local skill — no prompt, triggers compaction directly.
     }
 }
+
+/// Returns all built-in skills as a Vec for inspection.
+pub fn list_builtin_skills() -> Vec<Skill> {
+    vec![
+        commit_skill(),
+        simplify_skill(),
+        batch_skill(),
+        loop_skill(),
+        claude_api_skill(),
+        commit_push_pr_skill(),
+        init_verifiers_skill(),
+        insights_skill(),
+        debug_skill(),
+        keybindings_help_skill(),
+        claude_in_chrome_skill(),
+        compact_skill(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::SkillSource;
+
+    #[test]
+    fn list_builtin_skills_returns_more_than_zero() {
+        let skills = list_builtin_skills();
+        assert!(!skills.is_empty());
+    }
+
+    #[test]
+    fn all_builtin_skills_have_non_empty_name() {
+        for skill in list_builtin_skills() {
+            assert!(!skill.name.is_empty(), "Empty name for a skill");
+        }
+    }
+
+    #[test]
+    fn all_builtin_skills_have_non_empty_description() {
+        for skill in list_builtin_skills() {
+            assert!(
+                !skill.description.is_empty(),
+                "Empty description for skill: {}",
+                skill.name
+            );
+        }
+    }
+
+    #[test]
+    fn all_builtin_skills_are_enabled() {
+        for skill in list_builtin_skills() {
+            assert!(skill.is_enabled, "Skill not enabled: {}", skill.name);
+        }
+    }
+
+    #[test]
+    fn all_builtin_skills_have_builtin_source() {
+        for skill in list_builtin_skills() {
+            assert_eq!(
+                skill.source,
+                SkillSource::Builtin,
+                "Skill {} has wrong source",
+                skill.name
+            );
+        }
+    }
+
+    #[test]
+    fn commit_skill_exists_and_has_arguments_in_prompt() {
+        let skill = commit_skill();
+        assert_eq!(skill.name, "commit");
+        assert!(skill.prompt.contains("$ARGUMENTS"));
+        assert!(skill.user_invocable);
+    }
+
+    #[test]
+    fn compact_skill_is_local_type() {
+        use crate::types::SkillType;
+        let skill = compact_skill();
+        assert_eq!(skill.name, "compact");
+        assert_eq!(skill.skill_type, SkillType::Local);
+        assert!(skill.user_invocable);
+    }
+
+    #[test]
+    fn keybindings_help_skill_is_not_user_invocable() {
+        let skill = keybindings_help_skill();
+        assert!(!skill.user_invocable);
+    }
+
+    #[test]
+    fn most_builtin_skills_have_arguments_placeholder_in_prompt() {
+        // All prompt-based skills (except compact which has empty prompt) should have $ARGUMENTS
+        for skill in list_builtin_skills() {
+            if !skill.prompt.is_empty() {
+                assert!(
+                    skill.prompt.contains("$ARGUMENTS"),
+                    "Skill '{}' prompt does not contain $ARGUMENTS",
+                    skill.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn commit_push_pr_skill_name_correct() {
+        let skill = commit_push_pr_skill();
+        assert_eq!(skill.name, "commit-push-pr");
+    }
+
+    #[test]
+    fn debug_skill_exists() {
+        let skill = debug_skill();
+        assert_eq!(skill.name, "debug");
+        assert!(!skill.description.is_empty());
+    }
+
+    #[test]
+    fn insights_skill_has_argument_hint() {
+        let skill = insights_skill();
+        assert!(skill.argument_hint.is_some());
+    }
+}

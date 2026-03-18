@@ -174,4 +174,119 @@ mod tests {
         assert_eq!(deserialized.args.len(), 2);
         assert_eq!(deserialized.env.get("KEY").unwrap(), "value");
     }
+
+    #[test]
+    fn mcp_server_config_default_transport_is_stdio() {
+        let json = r#"{"command": "python3"}"#;
+        let config: McpServerConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.type_, "stdio");
+    }
+
+    #[test]
+    fn mcp_server_config_sse_type_parses_correctly() {
+        let json = r#"{"command": "node", "type": "sse", "url": "http://localhost:8080/sse"}"#;
+        let config: McpServerConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.type_, "sse");
+        assert_eq!(config.url.as_deref(), Some("http://localhost:8080/sse"));
+    }
+
+    #[test]
+    fn mcp_server_config_stdio_type_explicit() {
+        let json = r#"{"command": "mcp-server", "type": "stdio"}"#;
+        let config: McpServerConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.type_, "stdio");
+        assert!(config.url.is_none());
+    }
+
+    #[test]
+    fn mcp_server_config_env_vars_parse() {
+        let json = r#"{
+            "command": "npx",
+            "env": {
+                "API_KEY": "secret",
+                "DEBUG": "true",
+                "PORT": "3000"
+            }
+        }"#;
+        let config: McpServerConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.env.get("API_KEY").unwrap(), "secret");
+        assert_eq!(config.env.get("DEBUG").unwrap(), "true");
+        assert_eq!(config.env.get("PORT").unwrap(), "3000");
+        assert_eq!(config.env.len(), 3);
+    }
+
+    #[test]
+    fn mcp_server_config_multiple_args() {
+        let json = r#"{"command": "npx", "args": ["-y", "@my-scope/mcp-server", "--port", "9000"]}"#;
+        let config: McpServerConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.args.len(), 4);
+        assert_eq!(config.args[0], "-y");
+        assert_eq!(config.args[3], "9000");
+    }
+
+    #[test]
+    fn mcp_config_file_empty_servers_list() {
+        let json = r#"{"mcpServers": {}}"#;
+        let config: McpConfigFile = serde_json::from_str(json).unwrap();
+        assert!(config.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn mcp_config_file_missing_mcp_servers_key() {
+        let json = r#"{}"#;
+        let config: McpConfigFile = serde_json::from_str(json).unwrap();
+        assert!(config.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn mcp_config_file_get_server_by_name() {
+        let json = r#"{
+            "mcpServers": {
+                "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem"] },
+                "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"] }
+            }
+        }"#;
+        let config: McpConfigFile = serde_json::from_str(json).unwrap();
+        let fs = config.mcp_servers.get("filesystem");
+        assert!(fs.is_some());
+        assert_eq!(fs.unwrap().command, "npx");
+        assert!(config.mcp_servers.get("nonexistent").is_none());
+    }
+
+    #[test]
+    fn mcp_config_file_server_names_accessible() {
+        let json = r#"{
+            "mcpServers": {
+                "server-a": { "command": "cmd-a" },
+                "server-b": { "command": "cmd-b" },
+                "server-c": { "command": "cmd-c" }
+            }
+        }"#;
+        let config: McpConfigFile = serde_json::from_str(json).unwrap();
+        assert_eq!(config.mcp_servers.len(), 3);
+        assert!(config.mcp_servers.contains_key("server-a"));
+        assert!(config.mcp_servers.contains_key("server-b"));
+        assert!(config.mcp_servers.contains_key("server-c"));
+    }
+
+    #[test]
+    fn load_config_dir_nonexistent_returns_none() {
+        let result = load_config_dir(Path::new("/nonexistent/directory")).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn mcp_server_config_serializes_type_as_type_field() {
+        let config = McpServerConfig {
+            command: "node".to_string(),
+            args: vec![],
+            env: HashMap::new(),
+            type_: "sse".to_string(),
+            url: Some("http://localhost:3000/sse".to_string()),
+        };
+        let value = serde_json::to_value(&config).unwrap();
+        // The "type_" field should serialize as "type" (due to rename)
+        assert_eq!(value["type"], "sse");
+        assert!(value.get("type_").is_none(), "should not have type_ key");
+    }
 }

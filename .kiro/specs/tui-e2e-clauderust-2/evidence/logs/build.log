@@ -1,0 +1,45 @@
+warning: field `url` is never read
+   --> crates/claude-mcp/src/transport.rs:176:5
+    |
+174 | pub struct SseTransport {
+    |            ------------ field in this struct
+175 |     /// The SSE stream URL (GET endpoint).
+176 |     url: String,
+    |     ^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `url` is never read
+   --> crates/claude-mcp/src/transport.rs:591:5
+    |
+589 | pub struct WebSocketTransport {
+    |            ------------------ field in this struct
+590 |     /// The WebSocket URL.
+591 |     url: String,
+    |     ^^^
+
+warning: `claude-mcp` (lib) generated 2 warnings
+warning: associated function `filter` is never used
+  --> crates/claude-tui/src/autocomplete.rs:74:8
+   |
+49 | impl AutocompleteState {
+   | ---------------------- associated function in this implementation
+...
+74 |     fn filter(query: &str) -> Vec<(String, String)> {
+   |        ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `Sixel` is never constructed
+  --> crates/claude-tui/src/output.rs:61:5
+   |
+58 | enum ImageProtocol {
+   |      ------------- variant in this enum
+...
+61 |     Sixel,    // xterm, mlterm (sixel) — we don't implement this, fall through to text
+   |     ^^^^^
+   |
+   = note: `ImageProtocol` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: `claude-tui` (lib) generated 2 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.69s

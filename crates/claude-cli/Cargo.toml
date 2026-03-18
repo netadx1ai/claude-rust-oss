@@ -27,3 +27,6 @@ tracing-subscriber = { workspace = true }
 futures = { workspace = true }
 crossterm = { workspace = true }
 uuid = { workspace = true }
+tokio-tungstenite = { workspace = true }
+reqwest = { workspace = true }
+chrono = { workspace = true }

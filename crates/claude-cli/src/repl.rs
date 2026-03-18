@@ -27,6 +27,7 @@ use claude_core::agent_loop::{AgentLoop, AgentLoopConfig};
 use claude_core::compaction::CompactionConfig;
 use claude_core::conversation::Conversation;
 use claude_core::events::{self, AgentEvent};
+use claude_core::{RelayConfig, start_remote_host};
 use claude_permissions::PermissionChecker;
 use claude_prompt::builder::enrich_tool_description;
 use claude_skills::hooks::HookRunner;
@@ -162,6 +163,70 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     let (tui_tx, tui_rx) = mpsc::unbounded_channel::<TuiAgentEvent>();
     let (perm_tx, mut perm_rx) = mpsc::unbounded_channel::<(String, PermissionResponse)>();
 
+    // -- 12b. Remote relay setup (--remote) ----------------------------------
+    //
+    // When --remote is active, start the embedded relay server and create a
+    // long-lived "tee" channel so per-turn agent events are forwarded to both
+    // the relay broadcast and the local TUI.
+    //
+    // relay_tee_tx: cloned into each per-turn bridge task to forward events.
+    // remote_session_id: used as the conversation session ID so the relay can
+    //   map the registered session to the active conversation.
+    let (remote_session_id, _relay_server_guard, relay_tee_tx): (
+        Option<String>,
+        Option<Arc<claude_core::RelayServer>>,
+        Option<claude_core::AgentEventSender>,
+    ) = if cli.remote {
+        let session_id = uuid::Uuid::new_v4().to_string();
+        match RelayConfig::load() {
+            Ok(relay_config) => {
+                let (relay_input_tx, relay_input_rx) = mpsc::unbounded_channel::<String>();
+                let (relay_perm_tx, _relay_perm_rx) =
+                    mpsc::unbounded_channel::<(String, claude_core::relay::PermissionResponse)>();
+                let cwd_str = cwd.display().to_string();
+                let session_name = cli.session_name.clone();
+
+                // Create the long-lived tee channel that the relay bridge drains.
+                let (tee_tx, tee_rx) = events::event_channel();
+
+                match start_remote_host(
+                    session_id.clone(),
+                    session_name,
+                    relay_config,
+                    tee_rx,
+                    None,
+                    relay_input_tx,
+                    relay_perm_tx,
+                    cwd_str,
+                )
+                .await
+                {
+                    Ok(server) => {
+                        // Forward relay input back to the main user channel.
+                        let user_tx_fwd = user_tx.clone();
+                        tokio::spawn(async move {
+                            let mut rx = relay_input_rx;
+                            while let Some(text) = rx.recv().await {
+                                let _ = user_tx_fwd.send(text);
+                            }
+                        });
+                        (Some(session_id), Some(server), Some(tee_tx))
+                    }
+                    Err(e) => {
+                        tracing::error!("failed to start relay: {e}");
+                        (None, None, None)
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("failed to load relay config: {e}; running without relay");
+                (None, None, None)
+            }
+        }
+    } else {
+        (None, None, None)
+    };
+
     // -- 13. Set up terminal -------------------------------------------------
     let terminal = App::setup_terminal().context("failed to initialise terminal")?;
 
@@ -213,10 +278,16 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
     // run the loop to completion, then bridge core events to TUI events.
     let agent_client = api_client.clone();
     let agent_abort = abort.clone();
+    let remote_session_id_for_task = remote_session_id.clone();
+    // relay_tee_tx is cloned into each per-turn bridge task so it can forward
+    // agent events to the relay broadcast channel.
+    let relay_tee_tx_for_task = relay_tee_tx;
 
     tokio::spawn(async move {
         // Session-level conversation state persists across user turns.
-        let session_id = uuid::Uuid::new_v4().to_string();
+        // In remote mode, reuse the session_id so relay can find the session.
+        let session_id = remote_session_id_for_task
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut conversation = Conversation::new(session_id.clone());
 
         // If --fork was specified, load messages from the source session and
@@ -325,10 +396,16 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                 tool_registry.clone(),
             );
 
-            // Spawn a bridge task that forwards core AgentEvents to TUI events.
+            // Spawn a bridge task that forwards core AgentEvents to TUI events
+            // and (in remote mode) also tees them to the relay broadcast channel.
             let bridge_tui_tx = tui_tx.clone();
+            let bridge_relay_tee = relay_tee_tx_for_task.clone();
             let bridge_handle = tokio::spawn(async move {
                 while let Some(event) = core_event_rx.recv().await {
+                    // Tee to relay if running in remote mode.
+                    if let Some(ref tee_tx) = bridge_relay_tee {
+                        let _ = tee_tx.send(event.clone());
+                    }
                     let tui_event = match event {
                         AgentEvent::StreamingText { text } => {
                             TuiAgentEvent::AssistantText(text)

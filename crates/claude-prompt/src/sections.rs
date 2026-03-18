@@ -279,6 +279,8 @@ pub fn auto_memory_section(memory_dir: &str, memory_file_exists: bool) -> String
 mod tests {
     use super::*;
 
+    // --- identity_section ---
+
     #[test]
     fn identity_section_contains_claude_code_phrase() {
         let text = identity_section(None);
@@ -302,6 +304,29 @@ mod tests {
     }
 
     #[test]
+    fn identity_section_contains_security_guidance() {
+        let text = identity_section(None);
+        assert!(text.contains("security"), "identity section should contain security guidance");
+    }
+
+    #[test]
+    fn identity_section_is_nonempty() {
+        assert!(!identity_section(None).is_empty());
+        assert!(!identity_section(Some("style")).is_empty());
+    }
+
+    // --- security_section ---
+
+    #[test]
+    fn security_section_returns_empty_string() {
+        // Security text is embedded in identity; standalone call returns "".
+        let text = security_section();
+        assert_eq!(text, "", "security_section should return empty string (embedded in identity)");
+    }
+
+    // --- environment_section ---
+
+    #[test]
     fn environment_section_includes_model_name() {
         let text = environment_section(
             "/home/user/project",
@@ -317,6 +342,50 @@ mod tests {
         assert!(text.contains("/home/user/project"));
         assert!(text.contains("darwin"));
     }
+
+    #[test]
+    fn environment_section_includes_all_fields() {
+        let text = environment_section(
+            "/workspace/project",
+            false,
+            "linux",
+            "bash",
+            "Linux 6.1.0",
+            "Sonnet 4.6",
+            "claude-sonnet-4-6",
+        );
+        assert!(text.contains("/workspace/project"), "should contain cwd");
+        assert!(text.contains("linux"), "should contain platform");
+        assert!(text.contains("bash"), "should contain shell");
+        assert!(text.contains("Linux 6.1.0"), "should contain os version");
+        assert!(text.contains("Sonnet 4.6"), "should contain display name");
+    }
+
+    #[test]
+    fn environment_section_git_flag_true() {
+        let text = environment_section("/cwd", true, "darwin", "zsh", "Darwin 25", "Model", "model-id");
+        assert!(text.contains("true"), "is_git_repo=true should appear as 'true'");
+    }
+
+    #[test]
+    fn environment_section_git_flag_false() {
+        let text = environment_section("/cwd", false, "darwin", "zsh", "Darwin 25", "Model", "model-id");
+        assert!(text.contains("false"), "is_git_repo=false should appear as 'false'");
+    }
+
+    #[test]
+    fn environment_section_includes_knowledge_cutoff() {
+        let text = environment_section("/cwd", false, "darwin", "zsh", "Darwin", "Sonnet 4.6", "claude-sonnet-4-6");
+        assert!(text.contains("August 2025"), "should include knowledge cutoff for sonnet-4-6");
+    }
+
+    #[test]
+    fn environment_section_has_environment_header() {
+        let text = environment_section("/cwd", false, "darwin", "zsh", "Darwin", "Model", "model-id");
+        assert!(text.contains("# Environment"), "should start with Environment header");
+    }
+
+    // --- knowledge_cutoff_for_model ---
 
     #[test]
     fn knowledge_cutoff_for_model_returns_correct_dates() {
@@ -344,11 +413,45 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_cutoff_unknown_model_falls_back() {
+        let cutoff = knowledge_cutoff_for_model("some-unknown-model-xyz");
+        assert_eq!(cutoff, "April 2024", "unknown model should fall back to April 2024");
+    }
+
+    // --- system_section ---
+
+    #[test]
     fn system_section_is_nonempty() {
         let text = system_section();
         assert!(!text.is_empty());
         assert!(text.contains("# System"));
     }
+
+    #[test]
+    fn system_section_mentions_tool_use() {
+        let text = system_section();
+        assert!(text.contains("tool"), "system section should reference tools");
+    }
+
+    // --- coding_section ---
+
+    #[test]
+    fn coding_section_is_nonempty() {
+        let text = coding_section();
+        assert!(!text.is_empty());
+        assert!(text.contains("# Doing tasks"), "coding section should have its header");
+    }
+
+    // --- care_section ---
+
+    #[test]
+    fn care_section_is_nonempty() {
+        let text = care_section();
+        assert!(!text.is_empty());
+        assert!(text.contains("# Executing actions with care"), "care section should have its header");
+    }
+
+    // --- tool_usage_section ---
 
     #[test]
     fn tool_usage_section_includes_dedicated_tools() {
@@ -366,6 +469,88 @@ mod tests {
     }
 
     #[test]
+    fn tool_usage_section_omits_agent_when_absent() {
+        let tools = vec!["Read".to_string(), "Bash".to_string()];
+        let text = tool_usage_section(&tools);
+        assert!(!text.contains("Agent tool"), "Agent mention should be absent when Agent not in tool list");
+    }
+
+    #[test]
+    fn tool_usage_section_includes_todo_when_present() {
+        let tools = vec!["TodoWrite".to_string()];
+        let text = tool_usage_section(&tools);
+        assert!(text.contains("TodoWrite"), "TodoWrite mention should appear when in tool list");
+    }
+
+    #[test]
+    fn tool_usage_section_includes_skill_when_present() {
+        let tools = vec!["Skill".to_string()];
+        let text = tool_usage_section(&tools);
+        assert!(text.contains("Skill"), "Skill mention should appear when in tool list");
+    }
+
+    #[test]
+    fn tool_usage_section_with_empty_tools_still_has_header() {
+        let text = tool_usage_section(&[]);
+        assert!(text.contains("# Using your tools"), "should still have header with no tools");
+    }
+
+    // --- tone_section ---
+
+    #[test]
+    fn tone_section_is_nonempty() {
+        let text = tone_section();
+        assert!(!text.is_empty());
+        assert!(text.contains("# Tone and style"), "tone section should have its header");
+    }
+
+    // --- efficiency_section ---
+
+    #[test]
+    fn efficiency_section_nonempty() {
+        let text = efficiency_section();
+        assert!(text.contains("Output efficiency"));
+    }
+
+    // --- summarize_tool_results_section ---
+
+    #[test]
+    fn summarize_tool_results_section_is_nonempty() {
+        let text = summarize_tool_results_section();
+        assert!(!text.is_empty());
+        assert!(text.contains("Summarizing"), "should reference summarizing");
+    }
+
+    // --- frc_section ---
+
+    #[test]
+    fn frc_section_includes_session_id_and_summary() {
+        let text = frc_section("ses-123", "Completed feature A.");
+        assert!(text.contains("ses-123"), "should include source session id");
+        assert!(text.contains("Completed feature A."), "should include summary");
+        assert!(text.contains("Fork/Resume"), "should have FRC header");
+    }
+
+    // --- auto_memory_section ---
+
+    #[test]
+    fn auto_memory_section_without_existing_file_shows_bootstrap() {
+        let text = auto_memory_section("/home/user/.claude", false);
+        assert!(text.contains("# Memory"), "should have Memory header");
+        assert!(text.contains("/home/user/.claude"), "should include memory dir path");
+    }
+
+    #[test]
+    fn auto_memory_section_with_existing_file_shows_full_guidance() {
+        let text = auto_memory_section("/home/user/.claude", true);
+        assert!(text.contains("# Memory"), "should have Memory header");
+        assert!(text.contains("When to read"), "full guidance should include when to read");
+        assert!(text.contains("When to write"), "full guidance should include when to write");
+    }
+
+    // --- git_instructions_section ---
+
+    #[test]
     fn git_instructions_section_includes_safety_protocol() {
         let text = git_instructions_section(
             Some("Co-Authored-By: Test <test@example.com>"),
@@ -376,9 +561,21 @@ mod tests {
     }
 
     #[test]
-    fn efficiency_section_nonempty() {
-        let text = efficiency_section();
-        assert!(text.contains("Output efficiency"));
+    fn git_instructions_section_no_co_author_still_valid() {
+        let text = git_instructions_section(None, None);
+        assert!(text.contains("Git Safety Protocol"), "should always include safety protocol");
+        assert!(!text.contains("Co-Authored-By:"), "should not mention co-author when not set");
+    }
+
+    #[test]
+    fn git_instructions_section_with_pr_footer_includes_footer() {
+        let text = git_instructions_section(None, Some("Generated with MyTool"));
+        assert!(text.contains("Generated with MyTool"), "should include PR footer");
+    }
+
+    #[test]
+    fn fork_resume_context_section_returns_empty() {
+        assert_eq!(fork_resume_context_section(), "", "no-arg FRC section should return empty string");
     }
 }
 

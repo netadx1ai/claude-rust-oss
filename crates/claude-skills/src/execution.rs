@@ -144,3 +144,180 @@ pub fn substitute_args(template: &str, args: &str) -> String {
 
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Skill, SkillSource, SkillType};
+
+    fn make_skill(prompt: &str) -> Skill {
+        Skill {
+            name: "test".to_string(),
+            description: "Test skill".to_string(),
+            allowed_tools: vec![],
+            argument_hint: None,
+            when_to_use: None,
+            model: None,
+            user_invocable: true,
+            source: SkillSource::Builtin,
+            skill_type: SkillType::Prompt,
+            is_enabled: true,
+            prompt: prompt.to_string(),
+            paths: vec![],
+        }
+    }
+
+    fn make_ctx() -> SkillContext {
+        SkillContext {
+            cwd: "/tmp".to_string(),
+            session_id: "sess-001".to_string(),
+            skill_dir: None,
+        }
+    }
+
+    // --- substitute_args ---
+
+    #[test]
+    fn substitute_args_replaces_arguments_placeholder() {
+        let result = substitute_args("Run $ARGUMENTS here", "my args");
+        assert_eq!(result, "Run my args here");
+    }
+
+    #[test]
+    fn substitute_args_empty_args_replaces_with_empty() {
+        let result = substitute_args("Run $ARGUMENTS here", "");
+        assert_eq!(result, "Run  here");
+    }
+
+    #[test]
+    fn substitute_args_multiple_occurrences_all_replaced() {
+        let result = substitute_args("$ARGUMENTS and $ARGUMENTS", "hello");
+        assert_eq!(result, "hello and hello");
+    }
+
+    #[test]
+    fn substitute_args_no_placeholder_returns_unchanged() {
+        let result = substitute_args("No placeholder text", "ignored");
+        assert_eq!(result, "No placeholder text");
+    }
+
+    #[test]
+    fn substitute_args_positional_substitution() {
+        let result = substitute_args("$1 loves $2", "cat fish");
+        assert_eq!(result, "cat loves fish");
+    }
+
+    #[test]
+    fn substitute_args_combined_arguments_and_positional() {
+        let result = substitute_args("All: $ARGUMENTS; First: $1", "alpha beta");
+        assert_eq!(result, "All: alpha beta; First: alpha");
+    }
+
+    // --- SkillContext ---
+
+    #[test]
+    fn skill_context_fields_accessible() {
+        let ctx = SkillContext {
+            cwd: "/workspace".to_string(),
+            session_id: "test-session".to_string(),
+            skill_dir: Some("/skills".to_string()),
+        };
+        assert_eq!(ctx.cwd, "/workspace");
+        assert_eq!(ctx.session_id, "test-session");
+        assert_eq!(ctx.skill_dir.as_deref(), Some("/skills"));
+    }
+
+    #[test]
+    fn skill_context_skill_dir_optional() {
+        let ctx = SkillContext {
+            cwd: "/".to_string(),
+            session_id: "s".to_string(),
+            skill_dir: None,
+        };
+        assert!(ctx.skill_dir.is_none());
+    }
+
+    // --- execute_skill ---
+
+    #[test]
+    fn execute_skill_substitutes_arguments() {
+        let skill = make_skill("Do $ARGUMENTS please");
+        let ctx = make_ctx();
+        let result = execute_skill(&skill, "something", &ctx).expect("execute");
+        assert_eq!(result.len(), 1);
+        match &result[0] {
+            ContentBlock::Text { text } => assert_eq!(text, "Do something please"),
+            _ => panic!("expected text block"),
+        }
+    }
+
+    #[test]
+    fn execute_skill_no_bash_block_returns_text() {
+        let skill = make_skill("Static prompt without bash block");
+        let ctx = make_ctx();
+        let result = execute_skill(&skill, "", &ctx).expect("execute");
+        assert_eq!(result.len(), 1);
+        match &result[0] {
+            ContentBlock::Text { text } => assert!(text.contains("Static prompt")),
+            _ => panic!("expected text block"),
+        }
+    }
+
+    #[test]
+    fn execute_skill_replaces_session_id_env_var() {
+        let skill = make_skill("Session: ${CLAUDE_SESSION_ID}");
+        let ctx = SkillContext {
+            cwd: "/".to_string(),
+            session_id: "abc-123".to_string(),
+            skill_dir: None,
+        };
+        let result = execute_skill(&skill, "", &ctx).expect("execute");
+        match &result[0] {
+            ContentBlock::Text { text } => assert!(text.contains("abc-123")),
+            _ => panic!("expected text block"),
+        }
+    }
+
+    #[test]
+    fn execute_skill_replaces_skill_dir_env_var() {
+        let skill = make_skill("Dir: ${CLAUDE_SKILL_DIR}");
+        let ctx = SkillContext {
+            cwd: "/".to_string(),
+            session_id: "s".to_string(),
+            skill_dir: Some("/my/skills".to_string()),
+        };
+        let result = execute_skill(&skill, "", &ctx).expect("execute");
+        match &result[0] {
+            ContentBlock::Text { text } => assert!(text.contains("/my/skills")),
+            _ => panic!("expected text block"),
+        }
+    }
+
+    // --- ContentBlock ---
+
+    #[test]
+    fn content_block_text_variant_accessible() {
+        let block = ContentBlock::Text { text: "hello".to_string() };
+        match block {
+            ContentBlock::Text { text } => assert_eq!(text, "hello"),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn content_block_tool_use_variant_accessible() {
+        let block = ContentBlock::ToolUse {
+            id: "id1".to_string(),
+            name: "Bash".to_string(),
+            input: serde_json::json!({"cmd": "ls"}),
+        };
+        match block {
+            ContentBlock::ToolUse { id, name, input } => {
+                assert_eq!(id, "id1");
+                assert_eq!(name, "Bash");
+                assert_eq!(input["cmd"], "ls");
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+}

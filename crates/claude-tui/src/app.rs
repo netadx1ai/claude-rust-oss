@@ -687,6 +687,8 @@ pub struct App {
     copy_mode: bool,
     /// Abort flag shared with the agent task; set to `true` to interrupt streaming.
     abort_flag: Arc<AtomicBool>,
+    /// Read-only mode: input is suppressed (used for remote viewer and replay).
+    pub readonly: bool,
 }
 
 impl App {
@@ -754,7 +756,13 @@ impl App {
             skill_items: Vec::new(),
             copy_mode: false,
             abort_flag,
+            readonly: false,
         }
+    }
+
+    /// Set read-only mode (disables input; used for remote viewer and replay).
+    pub fn set_readonly(&mut self, readonly: bool) {
+        self.readonly = readonly;
     }
 
     /// Register additional slash-command completions sourced from a skill registry.
@@ -1377,12 +1385,15 @@ impl App {
                     self.autocomplete = None;
                     self.mode = AppMode::Input;
                     self.status.mode = AppMode::Input;
+                    // Clear the trigger character (e.g. `/`) from the input box.
+                    self.input.clear();
                     return;
                 }
                 Action::CloseOverlay if self.mode == AppMode::Autocomplete => {
                     self.autocomplete = None;
                     self.mode = AppMode::Input;
                     self.status.mode = AppMode::Input;
+                    self.input.clear();
                     return;
                 }
 

@@ -179,3 +179,133 @@ pub fn build_system_reminder(
 ) -> String {
     claude_prompt::build_system_reminder(claude_md_files, None, date)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // Attachments::is_empty / to_message
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn empty_attachments_is_empty() {
+        let att = Attachments::new();
+        assert!(att.is_empty());
+        assert!(att.to_content_blocks().is_none());
+        assert!(att.to_message().is_none());
+    }
+
+    #[test]
+    fn system_reminder_injection() {
+        let mut att = Attachments::new();
+        att.system_reminder = Some("Remember: you are helpful.".to_string());
+        assert!(!att.is_empty());
+        let blocks = att.to_content_blocks().expect("should produce blocks");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            ContentBlock::Text(tb) => {
+                assert!(tb.text.contains("Remember: you are helpful."));
+            }
+            _ => panic!("expected text block"),
+        }
+    }
+
+    #[test]
+    fn file_change_notification_contains_path() {
+        let mut att = Attachments::new();
+        att.file_changes.push(FileChange {
+            path: "/some/file.rs".to_string(),
+            change_type: FileChangeType::Modified,
+        });
+        let blocks = att.to_content_blocks().expect("should produce blocks");
+        let combined: String = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text(tb) => Some(tb.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(combined.contains("/some/file.rs"), "path should appear in output");
+        assert!(combined.contains("modified"), "change type should appear");
+    }
+
+    #[test]
+    fn multiple_file_changes_all_appear() {
+        let mut att = Attachments::new();
+        att.file_changes.push(FileChange {
+            path: "/a/foo.rs".to_string(),
+            change_type: FileChangeType::Created,
+        });
+        att.file_changes.push(FileChange {
+            path: "/b/bar.rs".to_string(),
+            change_type: FileChangeType::Deleted,
+        });
+        let blocks = att.to_content_blocks().unwrap();
+        let combined: String = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text(tb) => Some(tb.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(combined.contains("/a/foo.rs"));
+        assert!(combined.contains("/b/bar.rs"));
+        assert!(combined.contains("created"));
+        assert!(combined.contains("deleted"));
+    }
+
+    #[test]
+    fn deferred_tool_updates_appear_in_output() {
+        let mut att = Attachments::new();
+        att.deferred_tool_updates.push("ToolAlpha".to_string());
+        att.deferred_tool_updates.push("ToolBeta".to_string());
+        let blocks = att.to_content_blocks().unwrap();
+        let combined: String = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text(tb) => Some(tb.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(combined.contains("ToolAlpha"));
+        assert!(combined.contains("ToolBeta"));
+        assert!(combined.contains("available-deferred-tools"));
+    }
+
+    #[test]
+    fn to_message_has_user_role() {
+        let mut att = Attachments::new();
+        att.system_reminder = Some("Hello".to_string());
+        let msg = att.to_message().unwrap();
+        assert_eq!(msg.role, Role::User);
+        assert!(!msg.content.is_empty());
+    }
+
+    #[test]
+    fn file_change_type_display() {
+        assert_eq!(FileChangeType::Modified.to_string(), "modified");
+        assert_eq!(FileChangeType::Created.to_string(), "created");
+        assert_eq!(FileChangeType::Deleted.to_string(), "deleted");
+    }
+
+    // -----------------------------------------------------------------------
+    // DateChangeDetector
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn date_change_detector_no_change_returns_false() {
+        let mut det = DateChangeDetector::new();
+        // Same day — should return false (no change).
+        assert!(!det.check(), "same day should not report a change");
+    }
+
+    #[test]
+    fn date_change_detector_current_date_is_nonempty() {
+        let det = DateChangeDetector::new();
+        let date = det.current_date();
+        // YYYY-MM-DD format: length should be 10
+        assert_eq!(date.len(), 10, "date should be 10 chars, got: {}", date);
+        assert!(date.contains('-'), "date should contain dashes");
+    }
+}

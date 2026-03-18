@@ -108,3 +108,155 @@ impl Skill {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_skill(name: &str, description: &str, prompt: &str, user_invocable: bool) -> Skill {
+        Skill {
+            name: name.to_string(),
+            description: description.to_string(),
+            allowed_tools: vec![],
+            argument_hint: None,
+            when_to_use: None,
+            model: None,
+            user_invocable,
+            source: SkillSource::Builtin,
+            skill_type: SkillType::Prompt,
+            is_enabled: true,
+            prompt: prompt.to_string(),
+            paths: vec![],
+        }
+    }
+
+    // --- SkillSource ---
+
+    #[test]
+    fn skill_source_builtin_variant() {
+        let s = SkillSource::Builtin;
+        assert_eq!(s, SkillSource::Builtin);
+    }
+
+    #[test]
+    fn skill_source_user_variant() {
+        let s = SkillSource::User;
+        assert_eq!(s, SkillSource::User);
+    }
+
+    #[test]
+    fn skill_source_project_variant() {
+        let s = SkillSource::Project;
+        assert_eq!(s, SkillSource::Project);
+    }
+
+    #[test]
+    fn skill_source_managed_and_plugin_variants() {
+        assert_eq!(SkillSource::Managed, SkillSource::Managed);
+        assert_eq!(SkillSource::Plugin, SkillSource::Plugin);
+        assert_ne!(SkillSource::Managed, SkillSource::Plugin);
+    }
+
+    #[test]
+    fn skill_source_serde_round_trip() {
+        let original = SkillSource::Project;
+        let serialized = serde_json::to_string(&original).expect("serialize");
+        let deserialized: SkillSource = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(original, deserialized);
+    }
+
+    // --- SkillType ---
+
+    #[test]
+    fn skill_type_variants_accessible() {
+        assert_eq!(SkillType::Prompt, SkillType::Prompt);
+        assert_eq!(SkillType::Local, SkillType::Local);
+        assert_eq!(SkillType::LocalJsx, SkillType::LocalJsx);
+        assert_ne!(SkillType::Prompt, SkillType::Local);
+    }
+
+    #[test]
+    fn skill_type_serde_round_trip() {
+        let original = SkillType::Local;
+        let serialized = serde_json::to_string(&original).expect("serialize");
+        let deserialized: SkillType = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(original, deserialized);
+    }
+
+    // --- Skill struct ---
+
+    #[test]
+    fn skill_fields_accessible() {
+        let skill = make_skill("my-skill", "Does something", "Do $ARGUMENTS", true);
+        assert_eq!(skill.name, "my-skill");
+        assert_eq!(skill.description, "Does something");
+        assert!(skill.user_invocable);
+        assert!(skill.is_enabled);
+        assert_eq!(skill.source, SkillSource::Builtin);
+        assert_eq!(skill.skill_type, SkillType::Prompt);
+    }
+
+    #[test]
+    fn skill_is_invocable_true_when_user_invocable() {
+        let skill = make_skill("test", "Test skill", "Do $ARGUMENTS", true);
+        assert!(skill.user_invocable);
+    }
+
+    #[test]
+    fn skill_is_invocable_false_when_not_user_invocable() {
+        let skill = make_skill("hidden", "Hidden skill", "Internal task", false);
+        assert!(!skill.user_invocable);
+    }
+
+    #[test]
+    fn skill_get_prompt_substitutes_arguments() {
+        let skill = make_skill("s", "d", "Run $ARGUMENTS now", true);
+        let result = skill.get_prompt("test input");
+        assert_eq!(result, "Run test input now");
+    }
+
+    #[test]
+    fn skill_get_prompt_empty_args() {
+        let skill = make_skill("s", "d", "Run $ARGUMENTS now", true);
+        let result = skill.get_prompt("");
+        assert_eq!(result, "Run  now");
+    }
+
+    #[test]
+    fn skill_get_prompt_positional_substitution() {
+        let skill = make_skill("s", "d", "First: $1, Second: $2", true);
+        let result = skill.get_prompt("foo bar");
+        assert_eq!(result, "First: foo, Second: bar");
+    }
+
+    #[test]
+    fn skill_get_prompt_no_placeholder_unchanged() {
+        let skill = make_skill("s", "d", "Static prompt text", true);
+        let result = skill.get_prompt("ignored");
+        assert_eq!(result, "Static prompt text");
+    }
+
+    #[test]
+    fn skill_serde_round_trip() {
+        let skill = make_skill("round-trip", "Test", "Prompt $ARGUMENTS", true);
+        let serialized = serde_json::to_string(&skill).expect("serialize");
+        let deserialized: Skill = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(deserialized.name, skill.name);
+        assert_eq!(deserialized.description, skill.description);
+        assert_eq!(deserialized.prompt, skill.prompt);
+    }
+
+    // --- SkillFrontmatter ---
+
+    #[test]
+    fn skill_frontmatter_default_is_empty() {
+        let fm = SkillFrontmatter::default();
+        assert!(fm.name.is_none());
+        assert!(fm.description.is_none());
+        assert!(fm.allowed_tools.is_empty());
+        assert!(fm.argument_hint.is_none());
+        assert!(fm.user_invocable.is_none());
+        assert!(fm.paths.is_empty());
+        assert!(fm.env.is_empty());
+    }
+}

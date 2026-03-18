@@ -622,6 +622,7 @@ impl AgentLoop {
             denied_path_patterns: Vec::new(),
             token_saver: false,
             mcp_manager: None,
+            skill_registry: None,
         }
     }
 

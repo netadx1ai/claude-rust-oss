@@ -138,3 +138,136 @@ pub fn thinking_adaptive(budget: u64) -> ThinkingConfig {
         budget_tokens: Some(budget),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- EffortLevel ---
+
+    #[test]
+    fn effort_level_as_str_values() {
+        assert_eq!(EffortLevel::Low.as_str(), "low");
+        assert_eq!(EffortLevel::Medium.as_str(), "medium");
+        assert_eq!(EffortLevel::High.as_str(), "high");
+    }
+
+    #[test]
+    fn effort_level_from_str_roundtrip() {
+        assert_eq!(EffortLevel::from_str("low"), Some(EffortLevel::Low));
+        assert_eq!(EffortLevel::from_str("medium"), Some(EffortLevel::Medium));
+        assert_eq!(EffortLevel::from_str("med"), Some(EffortLevel::Medium));
+        assert_eq!(EffortLevel::from_str("high"), Some(EffortLevel::High));
+    }
+
+    #[test]
+    fn effort_level_from_str_is_case_insensitive() {
+        assert_eq!(EffortLevel::from_str("LOW"), Some(EffortLevel::Low));
+        assert_eq!(EffortLevel::from_str("MEDIUM"), Some(EffortLevel::Medium));
+        assert_eq!(EffortLevel::from_str("HIGH"), Some(EffortLevel::High));
+    }
+
+    #[test]
+    fn effort_level_from_str_unknown_returns_none() {
+        assert_eq!(EffortLevel::from_str("extreme"), None);
+        assert_eq!(EffortLevel::from_str(""), None);
+        assert_eq!(EffortLevel::from_str("max"), None);
+    }
+
+    #[test]
+    fn effort_level_budget_tokens_are_ordered() {
+        // Low < Medium < High in budget tokens
+        assert!(EffortLevel::Low.budget_tokens() < EffortLevel::Medium.budget_tokens());
+        assert!(EffortLevel::Medium.budget_tokens() < EffortLevel::High.budget_tokens());
+    }
+
+    #[test]
+    fn effort_level_budget_tokens_low_is_1024() {
+        assert_eq!(EffortLevel::Low.budget_tokens(), 1024);
+    }
+
+    #[test]
+    fn effort_level_budget_tokens_medium_is_4096() {
+        assert_eq!(EffortLevel::Medium.budget_tokens(), 4096);
+    }
+
+    #[test]
+    fn effort_level_budget_tokens_high_is_16384() {
+        assert_eq!(EffortLevel::High.budget_tokens(), 16384);
+    }
+
+    // --- ThinkingMode ---
+
+    #[test]
+    fn thinking_mode_equality() {
+        assert_eq!(ThinkingMode::Disabled, ThinkingMode::Disabled);
+        assert_eq!(ThinkingMode::Enabled, ThinkingMode::Enabled);
+        assert_eq!(ThinkingMode::Adaptive, ThinkingMode::Adaptive);
+        assert_ne!(ThinkingMode::Disabled, ThinkingMode::Enabled);
+    }
+
+    // --- thinking_enabled / thinking_disabled / thinking_adaptive ---
+
+    #[test]
+    fn thinking_enabled_creates_enabled_config() {
+        let config = thinking_enabled(8192);
+        assert_eq!(config.mode, ThinkingMode::Enabled);
+        assert_eq!(config.budget_tokens, Some(8192));
+    }
+
+    #[test]
+    fn thinking_disabled_creates_disabled_config() {
+        let config = thinking_disabled();
+        assert_eq!(config.mode, ThinkingMode::Disabled);
+        assert!(config.budget_tokens.is_none());
+    }
+
+    #[test]
+    fn thinking_adaptive_creates_adaptive_config() {
+        let config = thinking_adaptive(4096);
+        assert_eq!(config.mode, ThinkingMode::Adaptive);
+        assert_eq!(config.budget_tokens, Some(4096));
+    }
+
+    // --- resolve_thinking_config ---
+
+    #[test]
+    fn resolve_thinking_config_disabled_for_unsupported_model() {
+        let model = ModelId::new("claude-2-1");
+        let config = resolve_thinking_config(&model, &Settings::default());
+        assert_eq!(config.mode, ThinkingMode::Disabled);
+        assert!(config.budget_tokens.is_none());
+    }
+
+    #[test]
+    fn resolve_thinking_config_adaptive_for_opus_4() {
+        let model = ModelId::new("claude-opus-4-6");
+        let config = resolve_thinking_config(&model, &Settings::default());
+        assert_eq!(config.mode, ThinkingMode::Adaptive);
+        assert!(config.budget_tokens.is_some());
+    }
+
+    #[test]
+    fn resolve_thinking_config_adaptive_for_sonnet_4() {
+        let model = ModelId::new("claude-sonnet-4-6");
+        let config = resolve_thinking_config(&model, &Settings::default());
+        assert_eq!(config.mode, ThinkingMode::Adaptive, "Sonnet 4 should support adaptive thinking");
+    }
+
+    // --- resolve_effort ---
+
+    #[test]
+    fn resolve_effort_returns_none_for_unsupported_model() {
+        let model = ModelId::new("claude-2-1");
+        let result = resolve_effort(&model, &Settings::default());
+        assert!(result.is_none(), "unsupported model should return None for effort");
+    }
+
+    #[test]
+    fn resolve_effort_returns_some_for_supported_model() {
+        let model = ModelId::new("claude-opus-4-6");
+        let result = resolve_effort(&model, &Settings::default());
+        assert!(result.is_some(), "supported model should return Some for effort");
+        assert_eq!(result.unwrap(), "medium", "default effort should be medium");
+    }
+}

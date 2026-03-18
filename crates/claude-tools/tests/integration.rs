@@ -28,6 +28,7 @@ fn make_context(cwd: &std::path::Path) -> ToolContext {
         denied_path_patterns: vec![],
         mcp_manager: None,
         token_saver: false,
+        skill_registry: None,
     }
 }
 

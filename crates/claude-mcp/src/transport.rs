@@ -987,3 +987,218 @@ impl McpTransport for SdkTransport {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{JsonRpcId, JsonRpcRequest, JsonRpcResponse, JsonRpcError};
+    use serde_json::json;
+
+    // --- JsonRpcRequest building (pure logic via types::JsonRpcRequest::new) ---
+
+    #[test]
+    fn build_request_correct_jsonrpc_version() {
+        let req = JsonRpcRequest::new(1, "tools/list", None);
+        assert_eq!(req.jsonrpc, "2.0");
+    }
+
+    #[test]
+    fn build_request_numeric_id() {
+        let req = JsonRpcRequest::new(42, "initialize", None);
+        assert_eq!(req.id, JsonRpcId::Number(42));
+    }
+
+    #[test]
+    fn build_request_method_stored() {
+        let req = JsonRpcRequest::new(1, "tools/call", None);
+        assert_eq!(req.method, "tools/call");
+    }
+
+    #[test]
+    fn build_request_params_none_when_not_provided() {
+        let req = JsonRpcRequest::new(1, "tools/list", None);
+        assert!(req.params.is_none());
+    }
+
+    #[test]
+    fn build_request_params_present_when_provided() {
+        let params = json!({ "name": "my_tool", "arguments": {} });
+        let req = JsonRpcRequest::new(1, "tools/call", Some(params));
+        assert!(req.params.is_some());
+        assert_eq!(req.params.unwrap()["name"], "my_tool");
+    }
+
+    #[test]
+    fn build_request_serializes_to_valid_json() {
+        let req = JsonRpcRequest::new(7, "resources/list", None);
+        let json_str = serde_json::to_string(&req).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed["jsonrpc"], "2.0");
+        assert_eq!(parsed["id"], 7);
+        assert_eq!(parsed["method"], "resources/list");
+    }
+
+    // --- Response parsing (pure serde logic) ---
+
+    #[test]
+    fn parse_response_success_extracts_result() {
+        let json_str = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+        let resp: JsonRpcResponse = serde_json::from_str(json_str).unwrap();
+        assert!(!resp.is_error());
+        let result = resp.into_result().unwrap();
+        assert!(result["tools"].is_array());
+    }
+
+    #[test]
+    fn parse_response_error_extracts_error_fields() {
+        let json_str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#;
+        let resp: JsonRpcResponse = serde_json::from_str(json_str).unwrap();
+        assert!(resp.is_error());
+        let err = resp.into_result().unwrap_err();
+        assert_eq!(err.code, -32601);
+        assert_eq!(err.message, "Method not found");
+    }
+
+    #[test]
+    fn parse_response_with_null_result() {
+        let json_str = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
+        let resp: JsonRpcResponse = serde_json::from_str(json_str).unwrap();
+        let result = resp.into_result().unwrap();
+        assert!(result.is_null());
+    }
+
+    #[test]
+    fn parse_notification_json() {
+        let json_str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let notif: crate::types::JsonRpcNotification = serde_json::from_str(json_str).unwrap();
+        assert_eq!(notif.jsonrpc, "2.0");
+        assert_eq!(notif.method, "notifications/initialized");
+        assert!(notif.params.is_none());
+    }
+
+    #[test]
+    fn is_notification_when_no_id_field() {
+        let json_str = r#"{"jsonrpc":"2.0","method":"tools/changed"}"#;
+        let value: serde_json::Value = serde_json::from_str(json_str).unwrap();
+        assert!(value.get("id").is_none(), "notification should have no id");
+    }
+
+    #[test]
+    fn message_id_incrementing() {
+        let req1 = JsonRpcRequest::new(1, "tools/list", None);
+        let req2 = JsonRpcRequest::new(2, "tools/list", None);
+        assert_ne!(req1.id, req2.id);
+    }
+
+    // --- HttpTransport pure logic ---
+
+    #[test]
+    fn http_transport_new_strips_trailing_slash() {
+        let transport = HttpTransport::new("http://localhost:3000/mcp/");
+        assert_eq!(transport.base_url, "http://localhost:3000/mcp");
+    }
+
+    #[test]
+    fn http_transport_new_is_connected_initially() {
+        let transport = HttpTransport::new("http://localhost:3000");
+        assert!(transport.is_connected());
+    }
+
+    #[test]
+    fn http_transport_url_without_slash_unchanged() {
+        let transport = HttpTransport::new("http://example.com/api");
+        assert_eq!(transport.base_url, "http://example.com/api");
+    }
+
+    // --- SdkTransport pure logic ---
+
+    #[test]
+    fn sdk_transport_new_is_connected() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let (_tx2, rx2) = tokio::sync::mpsc::channel(1);
+        let transport = SdkTransport::new(tx, rx2);
+        assert!(transport.is_connected());
+    }
+
+    #[test]
+    fn sdk_transport_pair_creates_matched_channels() {
+        let (transport, _req_rx, _resp_tx) = SdkTransport::pair(8);
+        assert!(transport.is_connected());
+    }
+
+    #[tokio::test]
+    async fn sdk_transport_close_marks_disconnected() {
+        let (transport, _req_rx, _resp_tx) = SdkTransport::pair(8);
+        assert!(transport.is_connected());
+        transport.close().await.unwrap();
+        assert!(!transport.is_connected());
+    }
+
+    #[tokio::test]
+    async fn sdk_transport_send_and_receive() {
+        let (transport, mut req_rx, resp_tx) = SdkTransport::pair(8);
+
+        tokio::spawn(async move {
+            if let Some(req) = req_rx.recv().await {
+                let resp = JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: req.id.clone(),
+                    result: Some(json!({ "tools": [] })),
+                    error: None,
+                };
+                let _ = resp_tx.send(resp).await;
+            }
+        });
+
+        let req = JsonRpcRequest::new(1, "tools/list", None);
+        let resp = transport.send(&req).await.unwrap();
+        assert!(!resp.is_error());
+    }
+
+    #[tokio::test]
+    async fn sdk_transport_send_after_close_fails() {
+        let (transport, _req_rx, _resp_tx) = SdkTransport::pair(8);
+        transport.close().await.unwrap();
+        let req = JsonRpcRequest::new(1, "tools/list", None);
+        let result = transport.send(&req).await;
+        assert!(result.is_err(), "send after close should fail");
+    }
+
+    // --- Reconnect backoff constants ---
+
+    #[test]
+    fn reconnect_base_less_than_cap() {
+        assert!(RECONNECT_BASE_MS < RECONNECT_CAP_MS);
+        assert!(WS_RECONNECT_BASE_MS < WS_RECONNECT_CAP_MS);
+    }
+
+    #[test]
+    fn ws_max_reconnect_attempts_is_positive() {
+        assert!(WS_MAX_RECONNECT_ATTEMPTS > 0);
+    }
+
+    // --- JsonRpcError properties ---
+
+    #[test]
+    fn jsonrpc_error_code_and_message() {
+        let err = JsonRpcError {
+            code: -32700,
+            message: "Parse error".to_string(),
+            data: None,
+        };
+        assert_eq!(err.code, -32700);
+        assert_eq!(err.message, "Parse error");
+        assert!(err.data.is_none());
+    }
+
+    #[test]
+    fn jsonrpc_error_with_data() {
+        let err = JsonRpcError {
+            code: -32600,
+            message: "Invalid Request".to_string(),
+            data: Some(json!({ "details": "missing method field" })),
+        };
+        let data = err.data.unwrap();
+        assert_eq!(data["details"], "missing method field");
+    }
+}

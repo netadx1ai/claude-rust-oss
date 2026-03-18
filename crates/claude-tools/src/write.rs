@@ -293,6 +293,269 @@ fn normalize_write_input(input: &mut serde_json::Value) {
     normalize_alias(input, "path", "file_path");
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReadFileState, Tool, ToolContext};
+    use claude_permissions::checker::PermissionChecker;
+    use claude_permissions::PermissionMode;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_context(cwd: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: cwd.to_path_buf(),
+            permission_checker: Arc::new(PermissionChecker::new(
+                PermissionMode::BypassPermissions,
+                vec![],
+            )),
+            abort_signal: Arc::new(AtomicBool::new(false)),
+            read_file_state: Arc::new(RwLock::new(ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(HashMap::new())),
+            session_id: "test-session".to_string(),
+            os: "test".to_string(),
+            shell: "bash".to_string(),
+            preferred_shell: None,
+            agent_spawner: None,
+            denied_path_patterns: vec![],
+            mcp_manager: None,
+            token_saver: false,
+            skill_registry: None,
+        }
+    }
+
+    // ── detect_encoding ──────────────────────────────────────────────────
+
+    #[test]
+    fn test_detect_encoding_utf8() {
+        assert_eq!(detect_encoding(b"hello"), FileEncoding::Utf8);
+    }
+
+    #[test]
+    fn test_detect_encoding_utf8_bom() {
+        assert_eq!(detect_encoding(b"\xEF\xBB\xBFhello"), FileEncoding::Utf8Bom);
+    }
+
+    #[test]
+    fn test_detect_encoding_utf16le() {
+        assert_eq!(detect_encoding(b"\xFF\xFEhello"), FileEncoding::Utf16Le);
+    }
+
+    #[test]
+    fn test_detect_encoding_utf16be() {
+        assert_eq!(detect_encoding(b"\xFE\xFFhello"), FileEncoding::Utf16Be);
+    }
+
+    // ── detect_line_ending ───────────────────────────────────────────────
+
+    #[test]
+    fn test_detect_line_ending_lf() {
+        let result = detect_line_ending("a\nb\nc\n");
+        assert!(matches!(result, LineEnding::Lf));
+    }
+
+    #[test]
+    fn test_detect_line_ending_crlf() {
+        let result = detect_line_ending("a\r\nb\r\nc\r\n");
+        assert!(matches!(result, LineEnding::CrLf));
+    }
+
+    // ── normalize_line_endings ───────────────────────────────────────────
+
+    #[test]
+    fn test_normalize_line_endings_lf() {
+        let result = normalize_line_endings("a\r\nb\r\n", LineEnding::Lf);
+        assert_eq!(result, "a\nb\n");
+    }
+
+    #[test]
+    fn test_normalize_line_endings_crlf() {
+        let result = normalize_line_endings("a\nb\n", LineEnding::CrLf);
+        assert_eq!(result, "a\r\nb\r\n");
+    }
+
+    // ── validate_input ───────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_validate_input_missing_file_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = WriteTool;
+        let input = serde_json::json!({ "content": "hello" });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_missing_content_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = WriteTool;
+        let input = serde_json::json!({ "file_path": "/tmp/test.txt" });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_relative_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = WriteTool;
+        let input = serde_json::json!({
+            "file_path": "relative/path.txt",
+            "content": "hello"
+        });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    // ── execute ──────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_write_new_file_creates_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("new_file.txt");
+        let mut ctx = make_context(tmp.path());
+        let tool = WriteTool;
+
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "content": "hello from write test\n"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Created file"), "got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(content, "hello from write test\n");
+    }
+
+    #[tokio::test]
+    async fn test_write_empty_content_creates_empty_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("empty.txt");
+        let mut ctx = make_context(tmp.path());
+        let tool = WriteTool;
+
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "content": ""
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(_) => {}
+            other => panic!("expected Text, got {other:?}"),
+        }
+        assert!(file.exists());
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(content, "");
+    }
+
+    #[tokio::test]
+    async fn test_write_existing_without_read_first_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("existing.txt");
+        std::fs::write(&file, "original content\n").unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = WriteTool;
+
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "content": "overwritten\n"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("must Read") || msg.contains("Read it"),
+                    "expected read-first error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_write_overwrites_existing_after_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("overwrite_test.txt");
+        std::fs::write(&file, "original content\n").unwrap();
+        let mut ctx = make_context(tmp.path());
+
+        // Mark as read first
+        {
+            let metadata = std::fs::metadata(&file).unwrap();
+            let mtime = metadata
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let mut state = ctx.read_file_state.write().await;
+            state.mark_read(file.clone(), mtime);
+        }
+
+        let tool = WriteTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "content": "new content\n"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Updated file"), "got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(content, "new content\n");
+    }
+
+    #[tokio::test]
+    async fn test_write_creates_parent_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a").join("b").join("c").join("deep.txt");
+        let mut ctx = make_context(tmp.path());
+        let tool = WriteTool;
+
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "content": "deep content\n"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Created file"), "got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        assert!(file.exists());
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(content, "deep content\n");
+    }
+
+    #[tokio::test]
+    async fn test_write_marks_file_as_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("mark_read.txt");
+        let mut ctx = make_context(tmp.path());
+        let tool = WriteTool;
+
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "content": "test\n"
+        });
+        tool.execute(input, &mut ctx).await.unwrap();
+        let state = ctx.read_file_state.read().await;
+        assert!(
+            state.has_read(&file.to_path_buf()),
+            "file should be marked as read after write"
+        );
+    }
+}
+
 /// Normalize line endings to the specified style.
 fn normalize_line_endings(content: &str, ending: LineEnding) -> String {
     match ending {

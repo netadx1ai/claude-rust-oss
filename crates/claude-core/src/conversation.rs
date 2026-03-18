@@ -262,4 +262,113 @@ mod tests {
         let conv = Conversation::new("test".to_string());
         assert!(conv.fork_at("nonexistent").is_none());
     }
+
+    #[test]
+    fn new_conversation_is_empty() {
+        let conv = Conversation::new("my-session".to_string());
+        assert!(conv.is_empty());
+        assert_eq!(conv.len(), 0);
+        assert_eq!(conv.session_id(), "my-session");
+        assert!(conv.last_uuid().is_none());
+    }
+
+    #[test]
+    fn estimated_tokens_zero_for_empty_conversation() {
+        let conv = Conversation::new("empty".to_string());
+        assert_eq!(conv.estimated_tokens(), 0);
+    }
+
+    #[test]
+    fn push_tool_results_adds_user_message() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_user("First");
+        conv.push_tool_results(vec![ContentBlock::Text(
+            claude_api::types::TextBlock {
+                text: "tool output".to_string(),
+                cache_control: None,
+                citations: vec![],
+            },
+        )]);
+        assert_eq!(conv.len(), 2);
+        assert_eq!(conv.api_messages()[1].role, Role::User);
+    }
+
+    #[test]
+    fn message_count_after_multiple_pushes() {
+        let mut conv = Conversation::new("test".to_string());
+        for i in 0..5 {
+            conv.push_user(format!("message {i}"));
+            conv.push_assistant(Message::assistant(format!("reply {i}")));
+        }
+        assert_eq!(conv.len(), 10);
+    }
+
+    #[test]
+    fn alternating_user_assistant_roles() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_user("q1");
+        conv.push_assistant(Message::assistant("a1"));
+        conv.push_user("q2");
+        conv.push_assistant(Message::assistant("a2"));
+
+        let msgs = conv.api_messages();
+        assert_eq!(msgs[0].role, Role::User);
+        assert_eq!(msgs[1].role, Role::Assistant);
+        assert_eq!(msgs[2].role, Role::User);
+        assert_eq!(msgs[3].role, Role::Assistant);
+    }
+
+    #[test]
+    fn resume_from_restores_messages() {
+        let mut conv = Conversation::new("original".to_string());
+        conv.push_user("hello");
+        conv.push_assistant(Message::assistant("hi"));
+        let messages = conv.messages().to_vec();
+
+        let resumed = Conversation::resume_from(messages, "resumed".to_string());
+        assert_eq!(resumed.len(), 2);
+        assert_eq!(resumed.session_id(), "resumed");
+    }
+
+    #[test]
+    fn replace_messages_clears_and_replaces() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_user("old message");
+        assert_eq!(conv.len(), 1);
+
+        // Replace with empty.
+        conv.replace_messages(vec![]);
+        assert!(conv.is_empty());
+    }
+
+    #[test]
+    fn fork_at_middle_message() {
+        let mut conv = Conversation::new("test".to_string());
+        conv.push_user("msg1");
+        let u2 = conv.push_user("msg2");
+        conv.push_user("msg3");
+
+        let forked = conv.fork_at(&u2).expect("fork at middle should work");
+        assert_eq!(forked.len(), 2);
+    }
+
+    #[test]
+    fn conversation_message_new_has_unique_uuids() {
+        let mut conv = Conversation::new("test".to_string());
+        let u1 = conv.push_user("first");
+        let u2 = conv.push_user("second");
+        assert_ne!(u1, u2, "each message should have a unique UUID");
+    }
+
+    #[test]
+    fn synthetic_message_parent_chain() {
+        let mut conv = Conversation::new("test".to_string());
+        let u1 = conv.push_user("real message");
+        conv.push_synthetic(Message::user("injected"));
+
+        let msgs = conv.messages();
+        assert!(msgs[0].parent_uuid.is_none());
+        assert_eq!(msgs[1].parent_uuid.as_deref(), Some(u1.as_str()));
+        assert!(msgs[1].is_synthetic);
+    }
 }

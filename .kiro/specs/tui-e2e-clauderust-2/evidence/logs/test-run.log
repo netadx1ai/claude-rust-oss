@@ -1,0 +1,407 @@
+warning: field `url` is never read
+   --> crates/claude-mcp/src/transport.rs:176:5
+    |
+174 | pub struct SseTransport {
+    |            ------------ field in this struct
+175 |     /// The SSE stream URL (GET endpoint).
+176 |     url: String,
+    |     ^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `url` is never read
+   --> crates/claude-mcp/src/transport.rs:591:5
+    |
+589 | pub struct WebSocketTransport {
+    |            ------------------ field in this struct
+590 |     /// The WebSocket URL.
+591 |     url: String,
+    |     ^^^
+
+warning: `claude-mcp` (lib) generated 2 warnings
+warning: associated function `filter` is never used
+  --> crates/claude-tui/src/autocomplete.rs:74:8
+   |
+49 | impl AutocompleteState {
+   | ---------------------- associated function in this implementation
+...
+74 |     fn filter(query: &str) -> Vec<(String, String)> {
+   |        ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `Sixel` is never constructed
+  --> crates/claude-tui/src/output.rs:61:5
+   |
+58 | enum ImageProtocol {
+   |      ------------- variant in this enum
+...
+61 |     Sixel,    // xterm, mlterm (sixel) — we don't implement this, fall through to text
+   |     ^^^^^
+   |
+   = note: `ImageProtocol` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: `claude-tui` (lib) generated 2 warnings
+   Compiling claude-tui v0.1.0 (/Volumes/T7Shield/Work2026/claude-rust/crates/claude-tui)
+   Compiling claude-tools v0.1.0 (/Volumes/T7Shield/Work2026/claude-rust/crates/claude-tools)
+   Compiling claude-core v0.1.0 (/Volumes/T7Shield/Work2026/claude-rust/crates/claude-core)
+   Compiling claude-cli v0.1.0 (/Volumes/T7Shield/Work2026/claude-rust/crates/claude-cli)
+   Compiling claude-mcp v0.1.0 (/Volumes/T7Shield/Work2026/claude-rust/crates/claude-mcp)
+warning: `claude-tui` (lib test) generated 2 warnings (2 duplicates)
+warning: `claude-mcp` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.04s
+     Running unittests src/lib.rs (target/debug/deps/claude_api-6ea9dca09ee3145d)
+
+running 5 tests
+test usage::tests::accumulator_merges_start_and_delta ... ok
+test usage::tests::cost_calculation_sonnet ... ok
+test usage::tests::merge_usage_takes_max ... ok
+test usage::tests::unknown_model_returns_none ... ok
+test usage::tests::session_tracker_aggregates ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/integration.rs (target/debug/deps/integration-eca96f992c64680a)
+
+running 4 tests
+test test_invalid_api_key ... ignored
+test test_non_streaming_message ... ignored
+test test_streaming_message ... ignored
+test test_usage_tracking ... ignored
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/clauderust-e28cfadc954e2f13)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/integration.rs (target/debug/deps/integration-13bd54cb6371e28c)
+
+running 3 tests
+test test_print_mode ... ignored
+test test_version_flag ... ok
+test test_help_flag ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.72s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_config-52797dc5d76b4185)
+
+running 54 tests
+test auth::tests::header_value_api_key ... ok
+test auth::tests::not_expired_when_no_expiry ... ok
+test auth::tests::header_value_oauth ... ok
+test auth::tests::urlencoding_basic ... ok
+test auth::tests::extract_query_param_works ... ok
+test auth::tests::pkce_pair_verifier_length ... ok
+test auth::tests::pkce_pair_challenge_is_base64url ... ok
+test auth::tests::pkce_pair_challenge_matches_verifier ... ok
+test checkpoint::tests::list_checkpoints_empty_for_unknown_file ... ok
+test claude_md::tests::parse_frontmatter_disabled ... ok
+test claude_md::tests::parse_frontmatter_globs_alias ... ok
+test claude_md::tests::parse_frontmatter_not_disabled ... ok
+test claude_md::tests::parse_frontmatter_paths ... ok
+test claude_md::tests::strip_frontmatter_absent ... ok
+test claude_md::tests::strip_frontmatter_basic ... ok
+test claude_md::tests::strip_html_comments_basic ... ok
+test claude_md::tests::strip_html_comments_multiline ... ok
+test dirs::tests::hex_encode_works ... ok
+test env::tests::parse_truthy_values ... ok
+test memory::tests::memory_type_display ... ok
+test models::tests::cost_calculation ... ok
+test models::tests::known_models_not_empty ... ok
+test models::tests::lookup_exact ... ok
+test memory::tests::memory_markdown_roundtrip ... ok
+test models::tests::lookup_partial ... ok
+test models::tests::model_id_display ... ok
+test plugin::tests::discover_returns_empty_for_missing_dir ... ok
+test dirs::tests::project_dir_is_deterministic ... ok
+test plugin::tests::parse_minimal_manifest ... ok
+test plugin::tests::parse_manifest_json ... ok
+test dirs::tests::project_dir_differs_for_different_paths ... ok
+test session::tests::message_serialization_roundtrip ... ok
+test session::tests::metadata_new ... ok
+test settings::tests::has_any_field_set_default_is_false ... ok
+test settings::tests::has_any_field_set_detects_set_field ... ok
+test settings::tests::merge_concatenates_array_fields ... ok
+test checkpoint::tests::version_continuity_across_manager_instances ... ok
+test settings::tests::merge_concatenates_ignore_patterns ... ok
+test settings::tests::merge_overrides_scalar_fields ... ok
+test settings::tests::merge_deep_merges_mcp_servers ... ok
+test settings::tests::merge_sets_array_when_base_is_none ... ok
+test checkpoint::tests::latest_checkpoint_returns_highest_version ... ok
+test checkpoint::tests::save_and_list_checkpoint ... ok
+test plugin::tests::load_and_discover_from_temp_dir ... ok
+test checkpoint::tests::restore_checkpoint ... ok
+test settings::tests::settings_roundtrip_json ... ok
+test state::tests::add_tokens_accumulates ... ok
+test state::tests::clone_shares_state ... ok
+test state::tests::setters_notify_subscribers ... ok
+test state::tests::add_cost_accumulates ... ok
+test state::tests::new_state_has_defaults ... ok
+test state::tests::mcp_clients_management ... ok
+test state::tests::async_model_setter ... ok
+test state::tests::watch_receiver_sees_changes ... ok
+
+test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/integration.rs (target/debug/deps/integration-cda37fb8233a27cb)
+
+running 4 tests
+test test_claude_dir_creation ... ok
+test test_claude_md_discovery ... ok
+test test_session_jsonl ... ok
+test test_settings_load_save ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_core-6ec99594cb40e06f)
+
+running 20 tests
+test compaction::tests::compaction_config_thresholds ... ok
+test compaction::tests::compaction_config_for_model ... ok
+test compaction::tests::estimate_tokens_empty ... ok
+test compaction::tests::is_at_blocking_limit_checks_correctly ... ok
+test compaction::tests::estimate_tokens_approximation ... ok
+test compaction::tests::microcompact_preserves_short_tool_results ... ok
+test compaction::tests::placeholder_summary_includes_count ... ok
+test compaction::tests::microcompact_trims_old_tool_results ... ok
+test conversation::tests::api_messages_preserves_content ... ok
+test conversation::tests::fork_at_creates_partial_conversation ... ok
+test conversation::tests::estimated_tokens_is_nonzero_for_nonempty_conversation ... ok
+test conversation::tests::fork_at_nonexistent_returns_none ... ok
+test conversation::tests::push_synthetic_marks_as_synthetic ... ok
+test conversation::tests::push_user_and_assistant_roundtrip ... ok
+test conversation::tests::parent_uuid_chain ... ok
+test streaming_exec::tests::test_discard_is_safe_when_empty ... ok
+test turn::tests_compact_tracking::should_compact_does_not_trigger_below_threshold ... ok
+test streaming_exec::tests::test_new_executor_is_empty ... ok
+test turn::tests_compact_tracking::should_compact_resets_on_new_cycle ... ok
+test turn::tests_compact_tracking::should_compact_triggers_at_threshold ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_mcp-08a06bcbff088f8a)
+
+running 12 tests
+test config::tests::load_config_file_nonexistent_returns_none ... ok
+test config::tests::mcp_config_file_deserialize_empty ... ok
+test config::tests::mcp_server_config_deserialize_minimal ... ok
+test config::tests::mcp_server_config_deserialize_full ... ok
+test config::tests::mcp_config_file_deserialize ... ok
+test naming::tests::test_mcp_tool_name ... ok
+test naming::tests::test_mcp_tool_name_simple ... ok
+test config::tests::mcp_server_config_roundtrip_serde ... ok
+test naming::tests::test_mcp_tool_name_special_chars ... ok
+test naming::tests::test_parse_mcp_tool_name_roundtrip ... ok
+test naming::tests::test_sanitize_name ... ok
+test naming::tests::test_parse_mcp_tool_name_invalid ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_permissions-430f66b081eb4aca)
+
+running 37 tests
+test checker::tests::dont_ask_mode_allows_everything ... ok
+test checker::tests::rule_allows_tool ... ok
+test checker::tests::bypass_mode_allows_everything ... ok
+test checker::tests::plan_mode_allows_read_denies_write ... ok
+test checker::tests::rule_denies_tool ... ok
+test checker::tests::auto_mode_asks_for_risky_tools ... ok
+test checker::tests::auto_mode_approves_safe_tools ... ok
+test checker::tests::accept_edits_mode ... ok
+test classifier::tests::inherently_safe_tools ... ok
+test classifier::tests::extract_xml_content_works ... ok
+test checker::tests::session_always_allow ... ok
+test checker::tests::session_always_deny_overrides_allow ... ok
+test context::tests::check_permission_delegates ... ok
+test checker::tests::skill_allowed_tools_constraint ... ok
+test context::tests::is_tool_denied_bare ... ok
+test context::tests::from_settings_loads_rules ... ok
+test context::tests::is_tool_denied_with_pattern_does_not_match ... ok
+test context::tests::summary_counts ... ok
+test context::tests::update_rules_replaces ... ok
+test mode::tests::from_settings_valid ... ok
+test mode::tests::from_settings_missing ... ok
+test mode::tests::parse_case_insensitive ... ok
+test mode::tests::round_trip_display_parse ... ok
+test rule::tests::glob_to_regex_basic ... ok
+test rule::tests::parse_bare_tool ... ok
+test rule::tests::glob_to_regex_double_star ... ok
+test rule::tests::parse_exact_pattern ... ok
+test classifier::tests::classify_safe_tool_skips_model ... ok
+test rule::tests::parse_prefix_pattern ... ok
+test rule::tests::parse_rules_from_settings_json ... ok
+test classifier::tests::extract_xml_attr_works ... ok
+test classifier::tests::parse_stage2_allow ... ok
+test classifier::tests::parse_stage1_allow ... ok
+test rule::tests::parse_glob_pattern ... ok
+test rule::tests::parse_double_star_glob ... ok
+test classifier::tests::parse_stage1_escalate ... ok
+test classifier::tests::parse_stage2_deny ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/integration.rs (target/debug/deps/integration-bd771c52a9a1280d)
+
+running 5 tests
+test test_bypass_mode ... ok
+test test_allow_rule ... ok
+test test_deny_rule ... ok
+test test_default_mode ... ok
+test test_rule_parsing ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_prompt-0482629b269686f1)
+
+running 21 tests
+test builder::tests::language_section_returns_some_when_set ... ok
+test builder::tests::brief_mode_section_returns_some_when_enabled ... ok
+test context::tests::build_system_reminder_includes_claude_md_content ... ok
+test builder::tests::mcp_instructions_section_returns_none_when_empty ... ok
+test context::tests::build_system_reminder_includes_date ... ok
+test context::tests::build_system_reminder_includes_git_status ... ok
+test builder::tests::build_system_prompt_returns_non_empty_blocks ... ok
+test context::tests::build_system_reminder_wraps_in_tags ... ok
+test builder::tests::build_system_prompt_first_block_is_identity ... ok
+test builder::tests::build_system_prompt_includes_git_instructions ... ok
+test context::tests::combine_claude_md_content_joins_files ... ok
+test builder::tests::build_system_prompt_excludes_git_when_disabled ... ok
+test sections::tests::efficiency_section_nonempty ... ok
+test sections::tests::environment_section_includes_model_name ... ok
+test sections::tests::identity_section_contains_claude_code_phrase ... ok
+test sections::tests::git_instructions_section_includes_safety_protocol ... ok
+test sections::tests::knowledge_cutoff_for_model_returns_correct_dates ... ok
+test sections::tests::system_section_is_nonempty ... ok
+test sections::tests::identity_section_with_output_style ... ok
+test sections::tests::tool_usage_section_includes_agent_when_present ... ok
+test sections::tests::tool_usage_section_includes_dedicated_tools ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_skills-b095d5ab98251993)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_tools-55f8f72e723fa549)
+
+running 5 tests
+test bash::tests::test_token_save_output_at_threshold_unchanged ... ok
+test bash::tests::test_token_save_output_short_string_unchanged ... ok
+test bash::tests::test_token_save_output ... ok
+test bash::tests::test_token_save_output_preserves_tail ... ok
+test image_resize::tests::test_small_image_unchanged ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/integration.rs (target/debug/deps/integration-a47365b61e24bcc0)
+
+running 7 tests
+test test_grep_pattern ... ok
+test test_write_file ... ok
+test test_read_file ... ok
+test test_edit_file ... ok
+test test_glob_pattern ... ok
+test test_bash_echo ... ok
+test test_bash_timeout ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running unittests src/lib.rs (target/debug/deps/claude_tui-04d61aefd048a5d5)
+
+running 29 tests
+test input::tests::submit_empty_does_not_add_to_history ... ok
+test input::tests::submit_clears_buffer_and_returns_text ... ok
+test input::tests::multiline_input ... ok
+test input::tests::backspace_removes_character ... ok
+test input::tests::clear_resets_state ... ok
+test input::tests::default_is_new ... ok
+test input::tests::submit_adds_to_history ... ok
+test input::tests::vim_undo_restores_text ... ok
+test input::tests::vim_dd_deletes_line ... ok
+test input::tests::vim_yy_and_p_pastes_line ... ok
+test input::tests::vim_word_navigation ... ok
+test keybindings::tests::context_specific_overrides_global ... ok
+test keybindings::tests::default_bindings_resolve_ctrl_c ... ok
+test keybindings::tests::default_bindings_resolve_esc_in_streaming ... ok
+test keybindings::tests::default_bindings_resolve_enter_in_input ... ok
+test keybindings::tests::meta_parses_as_alt ... ok
+test keybindings::tests::new_actions_parse ... ok
+test keybindings::tests::parse_context_and_action ... ok
+test keybindings::tests::new_contexts_parse ... ok
+test keybindings::tests::new_contexts_resolve ... ok
+test keybindings::tests::parse_key_combo_works ... ok
+test theme::tests::all_themes_return_valid_colors ... ok
+test theme::tests::auto_theme_resolves_to_dark_or_light ... ok
+test keybindings::tests::permission_y_allows ... ok
+test theme::tests::dark_theme_uses_white_fg ... ok
+test theme::tests::dark_daltonized_avoids_red_green_for_diff ... ok
+test theme::tests::default_theme_is_dark ... ok
+test theme::tests::light_theme_uses_black_fg ... ok
+test theme::tests::semantic_tokens_count ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_api
+
+running 1 test
+test crates/claude-api/src/streaming.rs - streaming::ContentBlockAccumulator (line 444) - compile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 5.10s; merged doctests compilation took 4.62s
+   Doc-tests claude_config
+
+running 2 tests
+test crates/claude-config/src/checkpoint.rs - checkpoint::CheckpointManager (line 42) ... ignored
+test crates/claude-config/src/state.rs - state::AppState (line 18) ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 4.13s; merged doctests compilation took 3.65s
+   Doc-tests claude_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_mcp
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_permissions
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_prompt
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_skills
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_tools
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests claude_tui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

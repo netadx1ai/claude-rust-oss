@@ -54,7 +54,7 @@ pub fn get_529_count() -> u32 {
 /// - 0–1 consecutive: 1× (normal)
 /// - 2–3 consecutive: 2×
 /// - 4+  consecutive: 4×
-fn backoff_multiplier_for_529_count(count: u32) -> f64 {
+pub(crate) fn backoff_multiplier_for_529_count(count: u32) -> f64 {
     if count >= 4 {
         4.0
     } else if count >= 2 {
@@ -110,7 +110,7 @@ impl RetryConfig {
     /// Uses exponential backoff with jitter: `base * multiplier^attempt + jitter`.
     /// An additional multiplier is applied based on consecutive 529 errors:
     /// - 0–1: 1× (normal), 2–3: 2×, 4+: 4×.
-    fn backoff_for(&self, attempt: u32) -> Duration {
+    pub(crate) fn backoff_for(&self, attempt: u32) -> Duration {
         let base = self.initial_backoff.as_secs_f64()
             * self.backoff_multiplier.powi(attempt as i32);
         let capped = base.min(self.max_backoff.as_secs_f64());

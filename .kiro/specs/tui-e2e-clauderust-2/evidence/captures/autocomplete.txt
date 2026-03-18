@@ -1,0 +1,50 @@
+╭ Claude Code ───────────────────────────────────────────────────────────────────────────────────── claude-sonnet-4-6 ───────────────────────────────────────────────────────────────────────────────────── ↑0 ↓0  $0.0000 ╮
+Claude Code — Keybindings & CommandsSlash Commands:/help          show this help/quit, /exit   exit claude/model         switch active claude model/theme         pick a colour theme/config        open settings
+overlay/compact       compress conversation history/commit        stage and commit changes with ai message/simplify      review changed code for quality/batch         run a prompt on multiple files/debug         diagnose
+and fix errorsNavigation:Ctrl+R         fuzzy search historyCtrl+O         open transcript viewCtrl+T         toggle task panelCtrl+Alt+C     toggle copy mode (text selection)PgUp/PgDn      scroll outputCtrl+C
+abort streaming / quitCtrl+D         quitInput:Enter          send messageShift+Enter    newline in messageCtrl+E         open external editorTab            autocomplete slash commandVim mode (when vim_mode
+enabled):i/a/A/I/o/O    enter insert modeh/l/j/k        movementw/b/e          word movement0/$/^          line movementdd/yy/p/u      delete/yank/paste/undov              visual modeEsc            exit insert/visual
+mode
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ┌ Commands  ↑↓ navigate  Tab/Enter select  Esc dismis┐
+ │▶ /compact                                          │
+ │  compact conversation to save context              │
+ │  /commit                                           │
+ │  stage and commit changes with ai message          │
+ │  /commit-push-pr                                   │
+ │  commit, push, and open a pull request             │
+ │  /simplify                                         │
+ │  review changed code for quality and reuse         │
+ │  /batch                                            │
+ │  run a prompt on multiple files in batch           │
+ │  /loop                                             │
+─│  run a command on a recurring interval             │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ └────────────────────────────────────────────────────┘
+┌ Input────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│> /                                                                                                                                                                                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -93,4 +93,75 @@ mod tests {
         let name = mcp_tool_name("my.server", "my-tool");
         assert_eq!(name, "mcp__my_server_my_tool");
     }
+
+    #[test]
+    fn test_mcp_tool_name_starts_with_mcp_prefix() {
+        let name = mcp_tool_name("server", "tool");
+        assert!(name.starts_with("mcp__"), "should start with mcp__");
+    }
+
+    #[test]
+    fn test_mcp_tool_name_alphanumeric_unchanged() {
+        let name = mcp_tool_name("server123", "tool456");
+        assert_eq!(name, "mcp__server123_tool456");
+    }
+
+    #[test]
+    fn test_mcp_tool_name_spaces_sanitized() {
+        let name = mcp_tool_name("my server", "my tool");
+        assert_eq!(name, "mcp__my_server_my_tool");
+    }
+
+    #[test]
+    fn test_mcp_tool_name_unicode_sanitized() {
+        let name = mcp_tool_name("sérveur", "outil");
+        // Non-ASCII chars become underscores
+        let parts: Vec<&str> = name.splitn(3, "mcp__").collect();
+        assert_eq!(parts[0], "");
+        assert!(!parts[1].is_empty());
+    }
+
+    #[test]
+    fn test_mcp_tool_name_collision_different_servers() {
+        // Two different servers with the same tool name should produce different namespaced names
+        let name1 = mcp_tool_name("server-a", "do_thing");
+        let name2 = mcp_tool_name("server-b", "do_thing");
+        assert_ne!(name1, name2, "different servers with same tool name should differ");
+    }
+
+    #[test]
+    fn test_parse_mcp_tool_name_returns_none_for_empty() {
+        assert!(parse_mcp_tool_name("").is_none());
+    }
+
+    #[test]
+    fn test_parse_mcp_tool_name_returns_none_for_no_prefix() {
+        assert!(parse_mcp_tool_name("tools_call_something").is_none());
+        assert!(parse_mcp_tool_name("random_string").is_none());
+    }
+
+    #[test]
+    fn test_parse_mcp_tool_name_simple_case() {
+        // mcp_tool_name("server", "tool") = "mcp__server_tool"
+        // parse should give back ("server", "tool")
+        let mangled = mcp_tool_name("server", "tool");
+        let parsed = parse_mcp_tool_name(&mangled);
+        assert!(parsed.is_some());
+        let (s, t) = parsed.unwrap();
+        assert_eq!(s, "server");
+        assert_eq!(t, "tool");
+    }
+
+    #[test]
+    fn test_parse_mcp_tool_name_tool_with_underscore() {
+        // When tool name has underscores, the full remainder after server separator
+        // is the tool name
+        let mangled = mcp_tool_name("myserver", "list_files");
+        // "mcp__myserver_list_files"
+        let parsed = parse_mcp_tool_name(&mangled);
+        assert!(parsed.is_some());
+        let (s, t) = parsed.unwrap();
+        assert_eq!(s, "myserver");
+        assert_eq!(t, "list_files");
+    }
 }

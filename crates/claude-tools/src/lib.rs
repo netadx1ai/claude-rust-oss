@@ -38,6 +38,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use claude_mcp::McpManager;
 use claude_permissions::checker::PermissionChecker;
+use claude_skills::SkillRegistry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -238,6 +239,8 @@ pub struct ToolContext {
     pub token_saver: bool,
     /// Optional MCP manager for calling MCP tools directly.
     pub mcp_manager: Option<Arc<McpManager>>,
+    /// Optional skill registry for SkillTool direct execution.
+    pub skill_registry: Option<Arc<SkillRegistry>>,
 }
 
 impl std::fmt::Debug for ToolContext {
@@ -437,6 +440,7 @@ pub fn register_builtin_tools() -> ToolRegistry {
     registry.register(Box::new(mcp_tools::McpTool));
     // Team tools
     registry.register(Box::new(team::SendMessageTool));
+    registry.register(Box::new(team::ReadMessagesTool));
     // Skill tool
     registry.register(Box::new(skill::SkillTool));
     // LSP tool

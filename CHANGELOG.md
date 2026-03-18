@@ -1,5 +1,87 @@
 # Changelog
 
+## [0.11.0] - 2026-03-18
+
+### Added
+- **a2a_types.rs**: Full A2A protocol type system — `AgentCard`, `AgentCapabilities`, `AgentAuthentication`, `AgentSkill`, `Task`, `TaskState`, `TaskStatus`, `Message`, `Role`, `Part`, `TextPart`, `Artifact`, `TaskStatusUpdateEvent`, `TaskArtifactUpdateEvent`, `A2aSseEvent`, `JsonRpcRequest/Response/Error`, param types (`TaskSendParams`, `TaskGetParams`, `TaskCancelParams`), and error code constants (ERR_PARSE, ERR_INVALID_REQ, ERR_METHOD, ERR_PARAMS, ERR_TASK_NOT_FOUND, ERR_UNAUTHORIZED, ERR_TASK_FAILED). All types use `serde` camelCase for wire serialization per A2A spec.
+- **a2a.rs**: `A2aServer` — axum HTTP server implementing the full A2A protocol:
+  - `GET /.well-known/agent.json` — AgentCard discovery (always public, no auth required)
+  - `GET /health` — `{"status":"ok","tasks":N}` liveness probe
+  - `POST /` — JSON-RPC 2.0 dispatcher for `tasks/send`, `tasks/sendSubscribe`, `tasks/get`, `tasks/cancel`
+  - Bearer token authentication middleware (optional, controlled by `CC_A2A_AUTH_TOKEN`)
+  - SSE streaming via `tokio_stream::wrappers::UnboundedReceiverStream` for `tasks/sendSubscribe`
+  - Task lifecycle: Submitted → Working → Completed/Failed/Canceled with concurrent DashMap storage
+  - Multi-turn session support: tasks with same `sessionId` share a `Conversation`
+  - Graceful abort via `Arc<AtomicBool>` per task
+  - `A2aConfig::load()` — reads `~/.claude/a2a.toml` with env-var overrides (`CC_A2A_PORT`, `CC_A2A_HOST`, `CC_A2A_AUTH_TOKEN`, `CC_A2A_MAX_TASKS`, `CC_A2A_MODEL`)
+- **commands/a2a.rs**: `clauderust a2a [--port PORT] [--host ADDR] [--config PATH]` subcommand — loads config, starts server, prints bound address to stderr, waits for SIGINT/SIGTERM
+- **cli.rs**: `A2a { port, host, config }` subcommand wired into clap command dispatch
+- **tests/a2a_integration.rs**: 15 integration tests — agent card, health, auth (missing/correct/wrong token), agent card public with auth enabled, JSON-RPC parse error, method not found, tasks/get not found, tasks/cancel not found, tasks/cancel idempotent, tasks/send, tasks/get after send, session persistence, response format
+
+### Changed
+- `claude-core/Cargo.toml`: `axum`, `dashmap`, `tokio-stream`, `uuid`, `chrono`, `toml` deps already present from v0.10.0; added `reqwest` to dev-dependencies for integration tests
+- Workspace: no new deps required (all A2A dependencies were already in workspace from v0.10.0 relay server)
+
+## [0.10.0] - 2026-03-18
+
+### Added
+- **relay_config.rs**: `RelayConfig` — loads from `~/.claude/relay.toml` (TOML) with env-var overrides (`CC_RELAY_URL`, `CC_RELAY_AUTH_TOKEN`, `CC_RELAY_CORS_ORIGINS`, `CC_RELAY_RATE_LIMIT`, `CC_MAX_VIEWERS`, `CC_SESSION_MAX_HOURS`, `CC_SESSION_IDLE_MINUTES`, `CC_RELAY_BUFFER_SIZE`, `CC_RELAY_RECORD`, `CC_RELAY_TLS_CERT`, `CC_RELAY_TLS_KEY`)
+- **relay.rs**: Embedded axum WebSocket relay server — 17 REST+WS routes, tower middleware stack (CORS, per-IP rate limiting via DashMap, Bearer auth, request-ID injection), ring buffer replay (`?since=N`), Ping/Pong heartbeat, join token management, control ownership (grant/revoke/request), viewer kick, audit JSONL logger, Prometheus metrics, session recording to `~/.claude/sessions/<id>/remote-events.jsonl`, idle+max-duration lifecycle timers, graceful shutdown with `SessionEnding` countdown, TLS via `axum-server` + `rustls-pemfile`
+- **events.rs**: `RelayEnvelope` (seq + ts + flattened `RelayEvent`) and `RelayEvent` enum (`Agent`, `SessionEnding`, `ControlRequest`, `ControlGranted`, `ControlRevoked`, `ViewerKicked`) added for relay wire protocol
+- **remote.rs**: `RelayBridge` tees `AgentEvent` mpsc stream to relay broadcast + optional local TUI channel; `start_remote_host()` starts the embedded relay, registers the session, prints `ws://host:port/v1/session/{id}/stream` to stderr
+- **remote_viewer.rs**: WS viewer client — `RemoteViewerConfig` + `run()`; connects via `tokio-tungstenite`, maps `RelayEnvelope` → TUI events (same bridge as `repl.rs`), auto-reconnects with exponential backoff (1→2→4→8→16→30s, max 10 attempts, `?since={last_seq}` on reconnect), forwards user input via `POST /v1/session/{id}/input`, forwards permission responses via `POST /v1/session/{id}/perm`, `--readonly` disables input
+- **commands/relay.rs**: `clauderust relay [--config PATH]` — starts standalone relay server, waits for SIGINT/SIGTERM, graceful shutdown
+- **commands/replay.rs**: `clauderust replay <SESSION_ID> [--speed N]` — reads `~/.claude/sessions/<id>/remote-events.jsonl`, replays `RelayEnvelope` events into TUI at realtime pace divided by speed multiplier
+- **cli.rs**: `--session-name NAME` flag for naming remote sessions; `Relay` and `Replay` subcommands; `--remote` now starts embedded relay via `start_remote_host()` instead of exiting with error; `--teleport ws://...` now launches `remote_viewer::run()` directly
+- **repl.rs**: When `--remote` is active, creates a long-lived tee channel from each per-turn agent event stream to `RelayBridge`; all `AgentEvent`s are forwarded to relay viewers in real time
+
+### Tests
+- **relay.rs** (unit): ring buffer overflow, `RelayEnvelope` serde round-trip, Prometheus format, join token expiry, join token max-uses exhaustion, relay config env-override
+- **tests/relay_integration.rs** (14 integration tests): `/health`, `/ready`, empty session list, register session + list, push event + event_count, `POST /input` → channel receive, `POST /perm` → channel receive, auth 401/200, standalone `POST /v1/register` + `POST /v1/session/:id/events`, join token create/list/revoke, `/metrics` Prometheus text, WebSocket stream event delivery, ring-buffer `?since=0` replay
+
+### Changed
+- `claude-core/Cargo.toml`: added `axum`, `axum-server`, `rustls-pemfile`, `dashmap`, `tower-http`, `tokio-tungstenite`, `toml` dependencies; `[dev-dependencies]` for integration tests
+- `claude-cli/Cargo.toml`: added `chrono` dependency
+- Workspace `Cargo.toml`: added relay server deps (`axum = "0.7"`, `axum-server = "0.6"`, `rustls-pemfile = "2"`, `dashmap = "6"`, `tower-http = "0.5"`)
+
+## [0.9.0] - 2026-03-18
+
+### Fixed
+- **output.rs**: `Message::System` now splits on `\n` and emits one `Line::styled` per line — `/help` and multi-line system messages previously rendered as a single collapsed line
+- **cli.rs**: `init_tracing()` redirects logs to `~/.claude/logs/clauderust.log` when running in TUI mode (no `--print` flag, no subcommand) — tracing WARN/ERROR lines no longer bleed into the raw-terminal ratatui display
+- **app.rs**: `Action::Cancel` and `Action::CloseOverlay` in `AppMode::Autocomplete` now call `self.input.clear()` — pressing Escape to dismiss the slash-command popup no longer leaves the `/` trigger character in the input box
+
+### Changed
+- All 203 tests pass; build clean with no new warnings
+
+## [0.8.0] - 2026-03-18
+
+### Added
+- **lsp.rs**: Full LSP client over JSON-RPC/stdio — hover, definition, references, diagnostics (pull + push), completion, document symbols, rename, format; 13 language server auto-detections (rust-analyzer, pyright, gopls, clangd, typescript-language-server, lua-language-server, bash-language-server, marksman, taplo, yaml/json/ruby/zig servers); global server registry with liveness tracking and auto-restart
+- **commands/mcp.rs**: `claude mcp serve` — Claude Code runs as a full MCP server over stdio JSON-RPC; exposes all built-in tools via `tools/list` + `tools/call`; handles `initialize`, `ping`, `resources/list`, `prompts/list`; tool results mapped to MCP content arrays
+- **skill.rs**: `SkillTool.execute()` now directly looks up and executes skills from `claude-skills` registry (with `$ARGUMENTS` substitution, embedded bash block support); falls back to built-in registry when none provided; replaces JSON envelope that was never intercepted
+- **lib.rs (claude-tools)**: `ToolContext` gains `skill_registry: Option<Arc<SkillRegistry>>` field
+- **team.rs**: `SendMessageTool.execute()` writes real JSONL entries to `~/.claude/messages/{recipient}.jsonl`; new `ReadMessagesTool` reads + drains the queue with formatted output
+- **manager.rs (claude-mcp)**: `begin_oauth_flow_with_config()` — full OAuth 2.0 PKCE S256 flow: random-port callback server, browser open via `open` crate, state/CSRF verification, authorization code exchange via `reqwest`
+
+### Changed
+- Parity estimate: 100% (all stubs eliminated; only voice input and remote sessions remain deferred)
+
+## [0.7.0] - 2026-03-18
+
+### Added
+- **lsp.rs**: Placeholder — see 0.8.0 for full implementation
+
+## [0.6.0] - 2026-03-18
+
+### Added
+- **cli.rs**: `--remote` flag exits with informative message about Claude.ai cloud infrastructure (not available in open-source build)
+- **cli.rs**: `--teleport [SESSION_ID]` flag — alias for `--fork`; when no session ID given, `pick_recent_session()` scans `~/.claude/projects/<cwd-slug>/sessions/*.jsonl` and selects the most-recently-modified session
+- **cli.rs**: `--tmux` flag — `relaunch_in_tmux()` re-execs the current process inside tmux; if already inside tmux, opens a new window (`tmux new-window -n claude`); if not, replaces the current process via `exec()` into a new `tmux new-session -s claude-{pid}`; errors cleanly if tmux is not installed
+
+### Changed
+- Parity estimate: ~100% (all reserved JS CLI flags now implemented)
+
 ## [0.5.0] - 2026-03-18
 
 ### Added

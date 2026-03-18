@@ -6,6 +6,8 @@
 
 pub mod app;
 pub mod autocomplete;
+#[cfg(test)]
+mod tests;
 pub mod clipboard;
 pub mod diff;
 pub mod events;

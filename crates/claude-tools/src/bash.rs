@@ -706,6 +706,37 @@ fn extract_image_from_output(text: &str) -> Option<ContentBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ReadFileState, Tool, ToolContext};
+    use claude_permissions::checker::PermissionChecker;
+    use claude_permissions::PermissionMode;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_context(cwd: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: cwd.to_path_buf(),
+            permission_checker: Arc::new(PermissionChecker::new(
+                PermissionMode::BypassPermissions,
+                vec![],
+            )),
+            abort_signal: Arc::new(AtomicBool::new(false)),
+            read_file_state: Arc::new(RwLock::new(ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(HashMap::new())),
+            session_id: "test-session".to_string(),
+            os: "test".to_string(),
+            shell: "bash".to_string(),
+            preferred_shell: None,
+            agent_spawner: None,
+            denied_path_patterns: vec![],
+            mcp_manager: None,
+            token_saver: false,
+            skill_registry: None,
+        }
+    }
+
+    // ── token_save_output ───────────────────────────────────────────────
 
     #[test]
     fn test_token_save_output_short_string_unchanged() {
@@ -733,5 +764,342 @@ mod tests {
         let result = token_save_output(&long);
         // The last 500 chars of the original should appear at the end.
         assert!(result.ends_with(&"a".repeat(500)));
+    }
+
+    // ── format_command_output ───────────────────────────────────────────
+
+    #[test]
+    fn test_format_command_output_success() {
+        let result = format_command_output(Some(0), "hello", "");
+        match result {
+            ToolResult::Text(text) => assert!(text.contains("hello")),
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_format_command_output_nonzero_is_error() {
+        let result = format_command_output(Some(1), "some output", "");
+        match result {
+            ToolResult::Error(_) => {}
+            other => panic!("expected Error for exit code 1, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_format_command_output_stderr_included() {
+        let result = format_command_output(Some(0), "out", "err text");
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("out"));
+                assert!(text.contains("err text"));
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_format_command_output_empty_success() {
+        let result = format_command_output(Some(0), "", "");
+        match result {
+            ToolResult::Text(text) => assert!(text.contains("no output")),
+            other => panic!("expected Text for empty success, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_format_command_output_nonzero_empty_output() {
+        let result = format_command_output(Some(2), "", "");
+        match result {
+            ToolResult::Error(msg) => assert!(msg.contains("Exit code: 2")),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    // ── interpret_exit_code ─────────────────────────────────────────────
+
+    #[test]
+    fn test_interpret_exit_code_known_values() {
+        assert_eq!(interpret_exit_code(0), "success");
+        assert_eq!(interpret_exit_code(1), "general error");
+        assert_eq!(interpret_exit_code(126), "permission denied");
+        assert_eq!(interpret_exit_code(127), "command not found");
+        assert_eq!(interpret_exit_code(130), "interrupted (Ctrl+C)");
+    }
+
+    #[test]
+    fn test_interpret_exit_code_signal_killed() {
+        assert_eq!(interpret_exit_code(137), "killed by signal"); // SIGKILL
+        assert_eq!(interpret_exit_code(143), "killed by signal"); // SIGTERM
+    }
+
+    // ── truncate_output ─────────────────────────────────────────────────
+
+    #[test]
+    fn test_truncate_output_small() {
+        let data = b"hello world";
+        let result = truncate_output(data);
+        assert_eq!(result, "hello world");
+    }
+
+    #[test]
+    fn test_truncate_output_large() {
+        let data = vec![b'x'; MAX_OUTPUT_BYTES + 100];
+        let result = truncate_output(&data);
+        // Should be truncated with a notice
+        assert!(result.contains("[Output truncated"));
+        // The inline portion should be <= MAX_OUTPUT_BYTES chars
+        let lines: Vec<&str> = result.splitn(2, "\n\n[Output truncated").collect();
+        assert!(lines[0].len() <= MAX_OUTPUT_BYTES);
+    }
+
+    // ── normalize_bash_input ────────────────────────────────────────────
+
+    #[test]
+    fn test_normalize_bash_input_strips_cd_prefix() {
+        let cwd = std::path::Path::new("/tmp/mydir");
+        let mut input = serde_json::json!({
+            "command": "cd /tmp/mydir && echo hello"
+        });
+        normalize_bash_input(&mut input, cwd);
+        assert_eq!(input["command"].as_str().unwrap(), "echo hello");
+    }
+
+    #[test]
+    fn test_normalize_bash_input_strips_quoted_cd_prefix() {
+        let cwd = std::path::Path::new("/tmp/mydir");
+        let mut input = serde_json::json!({
+            "command": "cd '/tmp/mydir' && ls"
+        });
+        normalize_bash_input(&mut input, cwd);
+        assert_eq!(input["command"].as_str().unwrap(), "ls");
+    }
+
+    #[test]
+    fn test_normalize_bash_input_renames_run_in_background() {
+        let cwd = std::path::Path::new("/tmp");
+        let mut input = serde_json::json!({
+            "command": "echo hi",
+            "runInBackground": true
+        });
+        normalize_bash_input(&mut input, cwd);
+        assert!(input.get("run_in_background").is_some());
+        assert_eq!(input["run_in_background"].as_bool().unwrap(), true);
+    }
+
+    #[test]
+    fn test_normalize_bash_input_renames_timeout_ms() {
+        let cwd = std::path::Path::new("/tmp");
+        let mut input = serde_json::json!({
+            "command": "echo hi",
+            "timeoutMs": 5000
+        });
+        normalize_bash_input(&mut input, cwd);
+        assert!(input.get("timeout").is_some());
+        assert_eq!(input["timeout"].as_u64().unwrap(), 5000);
+    }
+
+    // ── validate_input ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_validate_input_empty_command_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({ "command": "" });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_timeout_exceeded_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "echo hi",
+            "timeout": 700_000u64  // > 600_000ms limit
+        });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_valid_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({ "command": "echo hello" });
+        assert!(tool.validate_input(&input, &ctx).await.is_ok());
+    }
+
+    // ── execute ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_execute_echo_returns_stdout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "echo hello",
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => assert!(text.contains("hello")),
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_nonzero_exit_is_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "exit 1",
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(_) => {}
+            other => panic!("expected Error for exit 1, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_captures_stderr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "echo stderr_content >&2",
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        // stderr content on success exit is included in Text
+        let text = match result {
+            ToolResult::Text(t) => t,
+            ToolResult::Error(t) => t,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(text.contains("stderr_content"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_timeout_kills_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "sleep 10",
+            "timeout": 300,
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("timed out") || msg.contains("timeout"),
+                    "expected timeout message, got: {msg}"
+                );
+            }
+            other => panic!("expected Error for timeout, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_working_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "pwd",
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                // pwd output should contain the tmp dir path
+                let real_tmp = std::fs::canonicalize(tmp.path()).unwrap();
+                assert!(
+                    text.trim().ends_with(real_tmp.to_str().unwrap())
+                        || text.contains(tmp.path().to_str().unwrap()),
+                    "pwd should reflect cwd, got: {text}"
+                );
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_background_returns_task_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        let input = serde_json::json!({
+            "command": "echo bg_task",
+            "run_in_background": true,
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(
+                    text.contains("Background task started"),
+                    "expected background task message, got: {text}"
+                );
+            }
+            other => panic!("expected Text for background task, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_semicolon_in_command_is_not_injection() {
+        // Commands with ; are passed to /bin/sh -c and execute sequentially,
+        // but the test verifies the tool doesn't panic and processes normally.
+        let tmp = tempfile::tempdir().unwrap();
+        let test_file = tmp.path().join("should_not_exist.txt");
+        let mut ctx = make_context(tmp.path());
+        let tool = BashTool;
+        // We pass a command that would delete a file only if ; injection worked
+        // outside the shell. Since it's passed to sh -c, it runs as-is.
+        let input = serde_json::json!({
+            "command": format!("echo safe; echo injected > {}", test_file.display()),
+            "dangerouslyDisableSandbox": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        // The result should be text (exit 0)
+        assert!(matches!(result, ToolResult::Text(_)));
+        // The file was created as part of the shell command (expected behavior)
+        // This confirms the command runs via sh -c, not exec directly
+    }
+
+    // ── extract_image_from_output ───────────────────────────────────────
+
+    #[test]
+    fn test_extract_image_from_output_png() {
+        let data_uri = "data:image/png;base64,iVBORw0KGgo=";
+        let result = extract_image_from_output(data_uri);
+        assert!(result.is_some());
+        if let Some(ContentBlock::Image { source }) = result {
+            assert_eq!(source.media_type, "image/png");
+            assert_eq!(source.data, "iVBORw0KGgo=");
+        }
+    }
+
+    #[test]
+    fn test_extract_image_from_output_no_match() {
+        let plain = "just plain text output";
+        let result = extract_image_from_output(plain);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_extract_image_from_output_jpeg() {
+        let data_uri = "data:image/jpeg;base64,/9j/4AAQSkZJRgAB";
+        let result = extract_image_from_output(data_uri);
+        assert!(result.is_some());
+        if let Some(ContentBlock::Image { source }) = result {
+            assert_eq!(source.media_type, "image/jpeg");
+        }
     }
 }

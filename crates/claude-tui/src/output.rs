@@ -448,12 +448,12 @@ impl OutputWidget<'_> {
                     self.render_tool_result(&mut lines, tool_name, output, *is_error, &kind);
                 }
                 Message::System(text) => {
-                    lines.push(Line::styled(
-                        text.clone(),
-                        Style::default()
-                            .fg(self.colors.dim)
-                            .add_modifier(Modifier::ITALIC),
-                    ));
+                    let style = Style::default()
+                        .fg(self.colors.dim)
+                        .add_modifier(Modifier::ITALIC);
+                    for line in text.lines() {
+                        lines.push(Line::styled(line.to_string(), style));
+                    }
                     lines.push(Line::raw(String::new()));
                 }
                 Message::ToolProgress {

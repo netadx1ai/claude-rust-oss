@@ -273,3 +273,209 @@ impl McpClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{McpTransport, SdkTransport};
+    use crate::types::{JsonRpcId, JsonRpcRequest, JsonRpcResponse, McpToolDefinition};
+    use serde_json::json;
+    use async_trait::async_trait;
+
+    // Helper: build a mock McpClient using the SdkTransport with a custom responder.
+    // The responder closure receives requests and sends back responses.
+
+    fn make_test_client(
+        name: &str,
+        transport: Box<dyn McpTransport>,
+    ) -> McpClient {
+        McpClient {
+            name: name.to_string(),
+            transport,
+            next_id: std::sync::atomic::AtomicI64::new(1),
+            server_capabilities: None,
+        }
+    }
+
+    // --- name() accessor ---
+
+    #[test]
+    fn client_name_returns_configured_name() {
+        let (transport, _req_rx, _resp_tx) = SdkTransport::pair(8);
+        let client = make_test_client("my-server", Box::new(transport));
+        assert_eq!(client.name(), "my-server");
+    }
+
+    #[test]
+    fn client_name_empty_string() {
+        let (transport, _req_rx, _resp_tx) = SdkTransport::pair(8);
+        let client = make_test_client("", Box::new(transport));
+        assert_eq!(client.name(), "");
+    }
+
+    // --- is_connected() ---
+
+    #[test]
+    fn client_is_connected_when_transport_connected() {
+        let (transport, _req_rx, _resp_tx) = SdkTransport::pair(8);
+        let client = make_test_client("server", Box::new(transport));
+        assert!(client.is_connected());
+    }
+
+    // --- Tool list parsing ---
+
+    #[test]
+    fn parse_tools_list_response_extracts_tools() {
+        // Given a tools/list JSON response, extract Vec<McpToolDefinition>
+        let result_json = json!({
+            "tools": [
+                { "name": "search", "description": "Search the web", "input_schema": {} },
+                { "name": "read_file", "description": "Read a file", "input_schema": {} }
+            ]
+        });
+
+        let tools: Vec<McpToolDefinition> = result_json
+            .get("tools")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default();
+
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].name, "search");
+        assert_eq!(tools[1].name, "read_file");
+    }
+
+    #[test]
+    fn parse_tools_list_response_empty_tools() {
+        let result_json = json!({ "tools": [] });
+        let tools: Vec<McpToolDefinition> = result_json
+            .get("tools")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default();
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn parse_tools_list_response_missing_tools_key_defaults_empty() {
+        let result_json = json!({});
+        let tools: Vec<McpToolDefinition> = result_json
+            .get("tools")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default();
+        assert!(tools.is_empty());
+    }
+
+    // --- Tool call result parsing ---
+
+    #[test]
+    fn parse_tool_call_result_success() {
+        let response = JsonRpcResponse {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(1),
+            result: Some(json!({ "content": [{ "type": "text", "text": "Hello" }] })),
+            error: None,
+        };
+
+        let result = response.into_result().unwrap();
+        let content = &result["content"][0];
+        assert_eq!(content["type"], "text");
+        assert_eq!(content["text"], "Hello");
+    }
+
+    #[test]
+    fn parse_tool_call_result_error_returns_err() {
+        let response = JsonRpcResponse {
+            jsonrpc: "2.0".to_string(),
+            id: JsonRpcId::Number(1),
+            result: None,
+            error: Some(crate::types::JsonRpcError {
+                code: -32603,
+                message: "Internal error".to_string(),
+                data: None,
+            }),
+        };
+
+        let err = response.into_result().unwrap_err();
+        assert_eq!(err.code, -32603);
+        assert_eq!(err.message, "Internal error");
+    }
+
+    // --- Request building logic ---
+
+    #[test]
+    fn build_list_tools_request_has_correct_method() {
+        let req = JsonRpcRequest::new(1, "tools/list", None);
+        assert_eq!(req.method, "tools/list");
+        assert!(req.params.is_none());
+    }
+
+    #[test]
+    fn build_call_tool_request_has_correct_structure() {
+        let params = json!({
+            "name": "search",
+            "arguments": { "query": "Rust programming" }
+        });
+        let req = JsonRpcRequest::new(2, "tools/call", Some(params));
+        assert_eq!(req.method, "tools/call");
+        let p = req.params.unwrap();
+        assert_eq!(p["name"], "search");
+        assert_eq!(p["arguments"]["query"], "Rust programming");
+    }
+
+    // --- Integration: sdk transport send/receive ---
+
+    #[tokio::test]
+    async fn client_list_tools_via_sdk_transport() {
+        let (transport, mut req_rx, resp_tx) = SdkTransport::pair(16);
+        let client = make_test_client("test-server", Box::new(transport));
+
+        // Serve: handle initialize + initialized notification, then tools/list
+        tokio::spawn(async move {
+            let mut call_count = 0u32;
+            while let Some(req) = req_rx.recv().await {
+                call_count += 1;
+                match req.method.as_str() {
+                    "initialize" => {
+                        let resp = JsonRpcResponse {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id.clone(),
+                            result: Some(json!({ "protocolVersion": "2024-11-05", "capabilities": {} })),
+                            error: None,
+                        };
+                        let _ = resp_tx.send(resp).await;
+                    }
+                    "notifications/initialized" => {
+                        // Notifications don't need a response, but the client
+                        // sends it as a request and ignores the response.
+                        // We send a dummy response to unblock the channel.
+                        let resp = JsonRpcResponse {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id.clone(),
+                            result: Some(json!(null)),
+                            error: None,
+                        };
+                        let _ = resp_tx.send(resp).await;
+                    }
+                    "tools/list" => {
+                        let resp = JsonRpcResponse {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id.clone(),
+                            result: Some(json!({
+                                "tools": [
+                                    { "name": "echo", "description": "Echo input", "input_schema": {} }
+                                ]
+                            })),
+                            error: None,
+                        };
+                        let _ = resp_tx.send(resp).await;
+                        return; // Done
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let tools = client.list_tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "echo");
+    }
+}

@@ -455,6 +455,349 @@ fn hash_content(content: &str) -> u64 {
     hasher.finish()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReadFileState, Tool, ToolContext};
+    use claude_permissions::checker::PermissionChecker;
+    use claude_permissions::PermissionMode;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_context(cwd: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: cwd.to_path_buf(),
+            permission_checker: Arc::new(PermissionChecker::new(
+                PermissionMode::BypassPermissions,
+                vec![],
+            )),
+            abort_signal: Arc::new(AtomicBool::new(false)),
+            read_file_state: Arc::new(RwLock::new(ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(HashMap::new())),
+            session_id: "test-session".to_string(),
+            os: "test".to_string(),
+            shell: "bash".to_string(),
+            preferred_shell: None,
+            agent_spawner: None,
+            denied_path_patterns: vec![],
+            mcp_manager: None,
+            token_saver: false,
+            skill_registry: None,
+        }
+    }
+
+    // ── normalize_file_path_input ───────────────────────────────────────
+
+    #[test]
+    fn test_normalize_file_path_input_file_path() {
+        let input = serde_json::json!({ "file_path": "/tmp/foo.txt" });
+        assert_eq!(normalize_file_path_input(&input), "/tmp/foo.txt");
+    }
+
+    #[test]
+    fn test_normalize_file_path_input_camel_case() {
+        let input = serde_json::json!({ "filePath": "/tmp/camel.txt" });
+        assert_eq!(normalize_file_path_input(&input), "/tmp/camel.txt");
+    }
+
+    #[test]
+    fn test_normalize_file_path_input_lowercase_filepath() {
+        let input = serde_json::json!({ "filepath": "/tmp/lower.txt" });
+        assert_eq!(normalize_file_path_input(&input), "/tmp/lower.txt");
+    }
+
+    #[test]
+    fn test_normalize_file_path_input_path_alias() {
+        let input = serde_json::json!({ "path": "/tmp/path.txt" });
+        assert_eq!(normalize_file_path_input(&input), "/tmp/path.txt");
+    }
+
+    #[test]
+    fn test_normalize_file_path_input_missing() {
+        let input = serde_json::json!({});
+        assert_eq!(normalize_file_path_input(&input), "");
+    }
+
+    // ── hash_content ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_hash_content_deterministic() {
+        let content = "hello world";
+        assert_eq!(hash_content(content), hash_content(content));
+    }
+
+    #[test]
+    fn test_hash_content_different_strings() {
+        assert_ne!(hash_content("foo"), hash_content("bar"));
+    }
+
+    // ── validate_input ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_validate_input_missing_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({});
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_relative_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": "relative/path.txt" });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_absolute_path_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": "/tmp/any.txt" });
+        assert!(tool.validate_input(&input, &ctx).await.is_ok());
+    }
+
+    // ── execute ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_read_text_file_returns_content_with_line_numbers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("test.txt");
+        std::fs::write(&file, "first line\nsecond line\nthird line\n").unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": file.to_str().unwrap() });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("first line"));
+                assert!(text.contains("second line"));
+                assert!(text.contains("third line"));
+                // cat -n style line numbers
+                assert!(text.contains("1\t"));
+                assert!(text.contains("2\t"));
+                assert!(text.contains("3\t"));
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_nonexistent_file_returns_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({
+            "file_path": tmp.path().join("does_not_exist.txt").to_str().unwrap()
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("does not exist") || msg.contains("not found"),
+                    "expected 'not found' error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_binary_extension_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("test.exe");
+        std::fs::write(&file, "fake executable content").unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": file.to_str().unwrap() });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("binary"),
+                    "expected binary rejection, got: {msg}"
+                );
+            }
+            other => panic!("expected Error for binary file, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_device_file_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": "/dev/null" });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("device file"),
+                    "expected device file rejection, got: {msg}"
+                );
+            }
+            other => panic!("expected Error for /dev/null, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_with_offset_and_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("lines.txt");
+        let content: String = (1..=30).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(&file, &content).unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        // Read lines 10-19 (offset=10 means start at line 10, limit=10)
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "offset": 10,
+            "limit": 10
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("line10"), "should contain line10");
+                assert!(text.contains("line19"), "should contain line19");
+                assert!(!text.contains("line1\t") || text.contains("line10"), "line1 should not be there independently");
+                assert!(!text.contains("line20"), "should not contain line20");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_large_file_truncated_at_default_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("large.txt");
+        // Create a file with 2500 lines
+        let content: String = (1..=2500).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(&file, &content).unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": file.to_str().unwrap() });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                // Should contain the truncation notice
+                assert!(
+                    text.contains("Showing lines") || text.contains("2000"),
+                    "expected truncation notice for 2500 line file"
+                );
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_empty_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("empty.txt");
+        std::fs::write(&file, "").unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": file.to_str().unwrap() });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(
+                    text.contains("empty"),
+                    "expected empty file message, got: {text}"
+                );
+            }
+            other => panic!("expected Text for empty file, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_marks_file_as_read_in_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("state_test.txt");
+        std::fs::write(&file, "content\n").unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": file.to_str().unwrap() });
+        tool.execute(input, &mut ctx).await.unwrap();
+        // Check that the file is now marked as read
+        let state = ctx.read_file_state.read().await;
+        assert!(
+            state.has_read(&file.to_path_buf()),
+            "file should be marked as read"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_read_binary_content_by_magic_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("binary_no_ext");
+        // ELF magic bytes
+        let elf_magic = [0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00];
+        std::fs::write(&file, &elf_magic).unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": file.to_str().unwrap() });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(msg.contains("binary"), "expected binary rejection: {msg}");
+            }
+            other => panic!("expected Error for ELF binary, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_directory_returns_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = ReadTool;
+        let input = serde_json::json!({ "file_path": tmp.path().to_str().unwrap() });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("directory"),
+                    "expected directory error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error for directory, got {other:?}"),
+        }
+    }
+
+    // ── is_binary_by_content ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_is_binary_elf_magic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("elf_bin");
+        std::fs::write(&file, &[0x7f, 0x45, 0x4c, 0x46, 0x00, 0x00, 0x00, 0x00]).unwrap();
+        assert!(is_binary_by_content(&file).await);
+    }
+
+    #[tokio::test]
+    async fn test_is_binary_text_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("text.txt");
+        std::fs::write(&file, "hello world\nthis is text\n").unwrap();
+        assert!(!is_binary_by_content(&file).await);
+    }
+
+    #[tokio::test]
+    async fn test_is_binary_null_byte_density() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("nulls");
+        // > 10% null bytes
+        let mut data = vec![0u8; 20];
+        data.extend_from_slice(b"some text to pad it out");
+        std::fs::write(&file, &data).unwrap();
+        assert!(is_binary_by_content(&file).await);
+    }
+}
+
 /// Detect binary files by reading the first [`MAGIC_HEADER_SIZE`] bytes and
 /// checking for known magic byte signatures or a high density of null bytes.
 async fn is_binary_by_content(path: &Path) -> bool {

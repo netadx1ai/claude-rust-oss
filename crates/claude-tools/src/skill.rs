@@ -1,15 +1,10 @@
-//! Skill tool — invoke a skill/slash command.
-//!
-//! Returns a JSON envelope that the host intercepts to look up the skill
-//! registry and load the skill prompt.
+//! Skill tool — invoke a skill by name and return its expanded prompt.
 
-use crate::{Tool, ToolContext, ToolPromptContext, ToolResult};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
+use claude_skills::{register_builtin_skills, SkillContext, SkillRegistry};
 
-// ---------------------------------------------------------------------------
-// Skill
-// ---------------------------------------------------------------------------
+use crate::{Tool, ToolContext, ToolPromptContext, ToolResult};
 
 pub struct SkillTool;
 
@@ -20,7 +15,7 @@ impl Tool for SkillTool {
     }
 
     fn description(&self) -> &str {
-        "Invoke a skill or slash command"
+        "Invoke a skill or slash command by name and return its expanded prompt"
     }
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
@@ -32,9 +27,9 @@ impl Tool for SkillTool {
          How to invoke:\n\
          - Use this tool with the skill name and optional arguments\n\
          - Examples:\n\
-           - skill: \"pdf\" - invoke the pdf skill\n\
-           - skill: \"commit\", args: \"-m 'Fix bug'\" - invoke with arguments\n\
-           - skill: \"review-pr\", args: \"123\" - invoke with arguments"
+           - `skill: \"pdf\"` - invoke the pdf skill\n\
+           - `skill: \"commit\", args: \"-m 'Fix bug'\"` - invoke with arguments\n\
+           - `skill: \"review-pr\", args: \"123\"` - invoke with arguments"
             .to_string()
     }
 
@@ -70,19 +65,65 @@ impl Tool for SkillTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _ctx: &mut ToolContext,
+        ctx: &mut ToolContext,
     ) -> Result<ToolResult> {
-        let skill = input["skill"].as_str().unwrap_or("").to_string();
-        let args = input.get("args").and_then(|v| v.as_str()).map(String::from);
+        let skill_name = input["skill"].as_str().unwrap_or("").trim().to_string();
+        let args = input
+            .get("args")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
 
-        let request = serde_json::json!({
-            "type": "skill_invoke",
-            "skill": skill,
-            "args": args,
-        });
+        // Use the registry from context or build a fresh builtin one.
+        let builtin_registry;
+        let registry: &SkillRegistry = match ctx.skill_registry.as_deref() {
+            Some(r) => r,
+            None => {
+                builtin_registry = register_builtin_skills();
+                &builtin_registry
+            }
+        };
 
-        Ok(ToolResult::Text(
-            serde_json::to_string(&request).unwrap_or_default(),
-        ))
+        match registry.get(&skill_name) {
+            Some(skill) => {
+                let skill_ctx = SkillContext {
+                    cwd: ctx.cwd.to_string_lossy().to_string(),
+                    session_id: ctx.session_id.clone(),
+                    skill_dir: None,
+                };
+
+                let blocks =
+                    claude_skills::execution::execute_skill(skill, &args, &skill_ctx)?;
+
+                let text = blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        claude_skills::ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                Ok(ToolResult::Text(text))
+            }
+            None => {
+                let mut available: Vec<String> = registry
+                    .list_invocable()
+                    .iter()
+                    .map(|s| s.name.clone())
+                    .collect();
+                available.sort();
+
+                Ok(ToolResult::Error(format!(
+                    "Skill '{}' not found. Available skills: {}",
+                    skill_name,
+                    if available.is_empty() {
+                        "(none registered)".to_string()
+                    } else {
+                        available.join(", ")
+                    }
+                )))
+            }
+        }
     }
 }

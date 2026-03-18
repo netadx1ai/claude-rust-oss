@@ -222,3 +222,195 @@ fn parse_blocking_error(stdout: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_hook(event: HookType, command: &str, tool_name: Option<&str>) -> HookConfig {
+        HookConfig {
+            event,
+            command: command.to_string(),
+            timeout_ms: 5_000,
+            tool_name: tool_name.map(|s| s.to_string()),
+        }
+    }
+
+    // --- HookType ---
+
+    #[test]
+    fn hook_type_pre_tool_use_variant() {
+        let h = HookType::PreToolUse;
+        assert_eq!(h, HookType::PreToolUse);
+        assert_ne!(h, HookType::PostToolUse);
+    }
+
+    #[test]
+    fn hook_type_post_tool_use_variant() {
+        let h = HookType::PostToolUse;
+        assert_eq!(h, HookType::PostToolUse);
+    }
+
+    #[test]
+    fn hook_type_stop_variant() {
+        assert_eq!(HookType::Stop, HookType::Stop);
+    }
+
+    #[test]
+    fn hook_type_init_variant() {
+        assert_eq!(HookType::Init, HookType::Init);
+    }
+
+    #[test]
+    fn hook_type_display() {
+        assert_eq!(HookType::PreToolUse.to_string(), "pre_tool_use");
+        assert_eq!(HookType::PostToolUse.to_string(), "post_tool_use");
+        assert_eq!(HookType::Stop.to_string(), "stop");
+        assert_eq!(HookType::Init.to_string(), "init");
+        assert_eq!(HookType::PreCompact.to_string(), "pre_compact");
+        assert_eq!(HookType::UserPromptSubmit.to_string(), "user_prompt_submit");
+    }
+
+    #[test]
+    fn hook_type_serde_round_trip() {
+        let original = HookType::PostToolUse;
+        let serialized = serde_json::to_string(&original).expect("serialize");
+        let deserialized: HookType = serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(original, deserialized);
+    }
+
+    // --- HookRunner::empty ---
+
+    #[test]
+    fn empty_runner_has_no_hooks_for_any_event() {
+        let runner = HookRunner::empty();
+        assert!(!runner.has_hooks_for(&HookType::PreToolUse));
+        assert!(!runner.has_hooks_for(&HookType::PostToolUse));
+        assert!(!runner.has_hooks_for(&HookType::Stop));
+    }
+
+    #[test]
+    fn empty_runner_run_hooks_returns_empty_vec() {
+        let runner = HookRunner::empty();
+        let results = runner.run_hooks(&HookType::PreToolUse, &HashMap::new());
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn empty_runner_run_tool_hooks_returns_empty_vec() {
+        let runner = HookRunner::empty();
+        let results = runner.run_tool_hooks(&HookType::PreToolUse, "Bash", &HashMap::new());
+        assert!(results.is_empty());
+    }
+
+    // --- HookRunner::new ---
+
+    #[test]
+    fn new_runner_registers_hooks_by_event() {
+        let hook = make_hook(HookType::PreToolUse, "true", None);
+        let runner = HookRunner::new(vec![hook]);
+        assert!(runner.has_hooks_for(&HookType::PreToolUse));
+        assert!(!runner.has_hooks_for(&HookType::PostToolUse));
+    }
+
+    #[test]
+    fn run_hook_no_op_command_succeeds() {
+        let hook = make_hook(HookType::PreToolUse, "true", None);
+        let runner = HookRunner::new(vec![hook]);
+        let results = runner.run_hooks(&HookType::PreToolUse, &HashMap::new());
+        assert_eq!(results.len(), 1);
+        assert!(results[0].success);
+    }
+
+    #[test]
+    fn run_hook_failing_command_returns_failure_result() {
+        let hook = make_hook(HookType::Stop, "exit 1", None);
+        let runner = HookRunner::new(vec![hook]);
+        let results = runner.run_hooks(&HookType::Stop, &HashMap::new());
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success);
+        assert_eq!(results[0].exit_code, Some(1));
+    }
+
+    #[test]
+    fn run_tool_hooks_wildcard_no_tool_name_matches_any() {
+        // A hook with tool_name = None should match any tool name
+        let hook = make_hook(HookType::PreToolUse, "true", None);
+        let runner = HookRunner::new(vec![hook]);
+        let results = runner.run_tool_hooks(&HookType::PreToolUse, "AnyTool", &HashMap::new());
+        assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn run_tool_hooks_exact_match_filters_correctly() {
+        let hook_bash = make_hook(HookType::PreToolUse, "true", Some("Bash"));
+        let hook_read = make_hook(HookType::PreToolUse, "true", Some("Read"));
+        let runner = HookRunner::new(vec![hook_bash, hook_read]);
+
+        // Only "Bash" hook should fire
+        let results = runner.run_tool_hooks(&HookType::PreToolUse, "Bash", &HashMap::new());
+        assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn run_tool_hooks_no_match_returns_empty() {
+        let hook = make_hook(HookType::PreToolUse, "true", Some("Bash"));
+        let runner = HookRunner::new(vec![hook]);
+        let results = runner.run_tool_hooks(&HookType::PreToolUse, "Write", &HashMap::new());
+        assert!(results.is_empty());
+    }
+
+    // --- HookResult ---
+
+    #[test]
+    fn hook_result_is_blocking_when_blocking_error_set() {
+        let result = HookResult {
+            hook_type: HookType::PreToolUse,
+            success: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            blocking_error: Some("Access denied".to_string()),
+            exit_code: Some(2),
+        };
+        assert!(result.is_blocking());
+    }
+
+    #[test]
+    fn hook_result_is_not_blocking_without_blocking_error() {
+        let result = HookResult {
+            hook_type: HookType::PostToolUse,
+            success: true,
+            stdout: String::new(),
+            stderr: String::new(),
+            blocking_error: None,
+            exit_code: Some(0),
+        };
+        assert!(!result.is_blocking());
+    }
+
+    #[test]
+    fn hook_blocking_error_parsed_from_json_stdout() {
+        let hook = make_hook(
+            HookType::PreToolUse,
+            r#"echo '{"blockingError": "not allowed"}'"#,
+            None,
+        );
+        let runner = HookRunner::new(vec![hook]);
+        let results = runner.run_hooks(&HookType::PreToolUse, &HashMap::new());
+        assert_eq!(results.len(), 1);
+        assert!(results[0].blocking_error.is_some());
+        assert_eq!(results[0].blocking_error.as_deref(), Some("not allowed"));
+    }
+
+    #[test]
+    fn hook_env_vars_passed_to_command() {
+        // Run a hook that echoes an env variable; check the output
+        let hook = make_hook(HookType::Init, "echo $TEST_HOOK_VAR", None);
+        let runner = HookRunner::new(vec![hook]);
+        let mut env = HashMap::new();
+        env.insert("TEST_HOOK_VAR".to_string(), "hello_hook".to_string());
+        let results = runner.run_hooks(&HookType::Init, &env);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].stdout.contains("hello_hook"));
+    }
+}

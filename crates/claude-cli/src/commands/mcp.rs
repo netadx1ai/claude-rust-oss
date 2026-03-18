@@ -24,14 +24,254 @@ pub async fn run(action: &McpAction) -> Result<()> {
     }
 }
 
-/// Run Claude Code as an MCP server (not yet implemented).
+/// Run Claude Code as an MCP server over stdio (JSON-RPC 2.0 + Content-Length framing).
 async fn serve() -> Result<()> {
-    // MCP server mode: expose Claude Code tools via MCP protocol over stdio.
-    // This allows other MCP clients to use Claude Code's tools.
-    eprintln!("Claude Code MCP server mode is not yet fully implemented.");
-    eprintln!("For MCP client support, configure servers in ~/.claude/mcp_servers.json.");
-    eprintln!("See: https://modelcontextprotocol.io/docs/concepts/servers");
-    std::process::exit(1);
+    use std::sync::Arc;
+    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::sync::Mutex;
+
+    eprintln!("Claude Code MCP server starting on stdio...");
+
+    let registry = claude_tools::register_builtin_tools();
+    let perm_checker = Arc::new(claude_permissions::checker::PermissionChecker::new(
+        claude_permissions::PermissionMode::Auto,
+        vec![],
+    ));
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let session_id = uuid::Uuid::new_v4().to_string();
+
+    let mut ctx = claude_tools::ToolContext {
+        cwd: cwd.clone(),
+        permission_checker: perm_checker,
+        abort_signal: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        read_file_state: Arc::new(tokio::sync::RwLock::new(
+            claude_tools::ReadFileState::default(),
+        )),
+        background_tasks: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        session_id,
+        os: std::env::consts::OS.to_string(),
+        shell: std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string()),
+        preferred_shell: None,
+        agent_spawner: None,
+        denied_path_patterns: vec![],
+        token_saver: false,
+        mcp_manager: None,
+        skill_registry: None,
+    };
+
+    let stdin = tokio::io::stdin();
+    let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+    let mut reader = BufReader::new(stdin);
+
+    loop {
+        match read_mcp_message(&mut reader).await {
+            Ok(msg) => {
+                let response = handle_mcp_message(msg, &registry, &mut ctx).await;
+                if let Some(resp) = response {
+                    let body = serde_json::to_string(&resp).unwrap_or_default();
+                    let framed = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+                    let mut out = stdout.lock().await;
+                    let _ = out.write_all(framed.as_bytes()).await;
+                    let _ = out.flush().await;
+                }
+            }
+            Err(e) => {
+                // EOF or read error → exit cleanly
+                if !e.to_string().contains("EOF") && !e.to_string().contains("closed") {
+                    eprintln!("MCP server read error: {e}");
+                }
+                break;
+            }
+        }
+    }
+
+    eprintln!("Claude Code MCP server exiting.");
+    Ok(())
+}
+
+/// Read one Content-Length-framed JSON-RPC message from stdin.
+async fn read_mcp_message(
+    reader: &mut tokio::io::BufReader<tokio::io::Stdin>,
+) -> anyhow::Result<serde_json::Value> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let mut content_length: Option<usize> = None;
+
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 {
+            anyhow::bail!("EOF: stdin closed");
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Content-Length: ") {
+            content_length = Some(rest.trim().parse()?);
+        }
+    }
+
+    let len = content_length
+        .ok_or_else(|| anyhow::anyhow!("missing Content-Length header"))?;
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf).await?;
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+/// Dispatch one JSON-RPC message and return an optional response.
+async fn handle_mcp_message(
+    msg: serde_json::Value,
+    registry: &claude_tools::ToolRegistry,
+    ctx: &mut claude_tools::ToolContext,
+) -> Option<serde_json::Value> {
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let id = msg.get("id").cloned();
+    let params = msg.get("params").cloned().unwrap_or(serde_json::Value::Null);
+
+    // Notifications (no id) → no response.
+    let id = id?;
+
+    let result: serde_json::Value = match method {
+        "initialize" => mcp_initialize(),
+        "ping" => serde_json::json!({}),
+        "tools/list" => mcp_tools_list(registry),
+        "tools/call" => mcp_tools_call(params, registry, ctx).await,
+        "resources/list" => serde_json::json!({"resources": []}),
+        "prompts/list" => serde_json::json!({"prompts": []}),
+        _ => {
+            return Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}"),
+                }
+            }));
+        }
+    };
+
+    Some(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    }))
+}
+
+fn mcp_initialize() -> serde_json::Value {
+    serde_json::json!({
+        "protocolVersion": "2024-11-05",
+        "serverInfo": {
+            "name": "claude-code",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "capabilities": {
+            "tools": {},
+            "resources": {},
+        },
+    })
+}
+
+fn mcp_tools_list(registry: &claude_tools::ToolRegistry) -> serde_json::Value {
+    let tools: Vec<serde_json::Value> = registry
+        .iter()
+        .filter(|t| t.is_enabled())
+        .map(|t| {
+            serde_json::json!({
+                "name": t.name(),
+                "description": t.description(),
+                "inputSchema": t.input_schema(),
+            })
+        })
+        .collect();
+    serde_json::json!({"tools": tools})
+}
+
+async fn mcp_tools_call(
+    params: serde_json::Value,
+    registry: &claude_tools::ToolRegistry,
+    ctx: &mut claude_tools::ToolContext,
+) -> serde_json::Value {
+    let tool_name = params
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("");
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or(serde_json::json!({}));
+
+    let tool = match registry.get(tool_name) {
+        Some(t) => t,
+        None => {
+            return serde_json::json!({
+                "content": [{"type": "text", "text": format!("Unknown tool: {tool_name}")}],
+                "isError": true,
+            });
+        }
+    };
+
+    // Validate input
+    if let Err(e) = tool.validate_input(&arguments, ctx).await {
+        return serde_json::json!({
+            "content": [{"type": "text", "text": format!("Invalid input: {e}")}],
+            "isError": true,
+        });
+    }
+
+    // Execute
+    match tool.execute(arguments, ctx).await {
+        Ok(result) => tool_result_to_mcp(&result),
+        Err(e) => serde_json::json!({
+            "content": [{"type": "text", "text": format!("Tool error: {e:#}")}],
+            "isError": true,
+        }),
+    }
+}
+
+fn tool_result_to_mcp(result: &claude_tools::ToolResult) -> serde_json::Value {
+    match result {
+        claude_tools::ToolResult::Text(text) => serde_json::json!({
+            "content": [{"type": "text", "text": text}],
+            "isError": false,
+        }),
+        claude_tools::ToolResult::Error(msg) => serde_json::json!({
+            "content": [{"type": "text", "text": msg}],
+            "isError": true,
+        }),
+        claude_tools::ToolResult::Image { media_type, data } => serde_json::json!({
+            "content": [{
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "mediaType": media_type,
+                    "data": data,
+                }
+            }],
+            "isError": false,
+        }),
+        claude_tools::ToolResult::Mixed(blocks) => {
+            let content: Vec<serde_json::Value> = blocks
+                .iter()
+                .map(|b| match b {
+                    claude_tools::ContentBlock::Text { text } => {
+                        serde_json::json!({"type": "text", "text": text})
+                    }
+                    claude_tools::ContentBlock::Image { source } => {
+                        serde_json::json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "mediaType": source.media_type,
+                                "data": source.data,
+                            }
+                        })
+                    }
+                    _ => serde_json::json!({"type": "text", "text": "[unsupported block]"}),
+                })
+                .collect();
+            serde_json::json!({"content": content, "isError": false})
+        }
+    }
 }
 
 /// List all configured MCP servers.

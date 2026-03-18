@@ -11,6 +11,7 @@ use tracing_subscriber::EnvFilter;
 use crate::commands;
 use crate::print_mode;
 use crate::repl;
+use crate::remote_viewer;
 
 // ---------------------------------------------------------------------------
 // Output format
@@ -74,6 +75,32 @@ pub enum Command {
     Update,
     /// Print version information.
     Version,
+    /// Run the WebSocket relay server (standalone mode).
+    Relay {
+        /// Path to a relay config file (default: ~/.claude/relay.toml).
+        #[arg(long = "config", value_name = "PATH")]
+        config: Option<std::path::PathBuf>,
+    },
+    /// Replay a recorded remote session in the TUI.
+    Replay {
+        /// Session ID to replay.
+        session_id: String,
+        /// Playback speed multiplier (default: 1.0).
+        #[arg(long = "speed", default_value = "1.0")]
+        speed: f32,
+    },
+    /// Start an A2A (Agent-to-Agent) protocol server.
+    A2a {
+        /// Port to listen on (default: 8080).
+        #[arg(long, short = 'p')]
+        port: Option<u16>,
+        /// Host address to bind (default: 127.0.0.1).
+        #[arg(long)]
+        host: Option<String>,
+        /// Path to a2a.toml config file.
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+    },
 }
 
 /// Sub-actions for `claude mcp`.
@@ -181,6 +208,14 @@ pub struct Cli {
     #[arg(long = "remote")]
     pub remote: bool,
 
+    /// Human-readable name for a remote session.
+    #[arg(long = "session-name", value_name = "NAME")]
+    pub session_name: Option<String>,
+
+    /// Join a remote session in read-only (viewer-only) mode.
+    #[arg(long = "readonly")]
+    pub readonly: bool,
+
     /// Join a remote session by ID.
     #[arg(long = "teleport", value_name = "SESSION_ID")]
     pub teleport: Option<String>,
@@ -224,7 +259,10 @@ pub async fn run() -> Result<()> {
     let cli = Cli::parse();
 
     // ── Logging ────────────────────────────────────────────────
-    init_tracing(cli.verbose);
+    // In interactive TUI mode, redirect logs to a file so they don't corrupt
+    // the raw-terminal ratatui display. In print/subcommand mode, keep stderr.
+    let tui_mode = cli.command.is_none() && !cli.print;
+    init_tracing(cli.verbose, tui_mode);
 
     tracing::debug!(?cli, "parsed CLI arguments");
 
@@ -233,12 +271,39 @@ pub async fn run() -> Result<()> {
         return dispatch_subcommand(cmd).await;
     }
 
-    // ── --remote: requires claude.ai/code cloud infrastructure ───
-    if cli.remote {
-        eprintln!("Error: --remote requires a Claude.ai account and cloud session infrastructure.");
-        eprintln!("Remote sessions are not available in this open-source build.");
-        eprintln!("See https://claude.ai/code for remote access.");
-        std::process::exit(1);
+    // ── Resolve permission mode (needed before teleport WS check) ──
+    let permission_mode = resolve_permission_mode(&cli);
+
+    // ── --teleport [SESSION_ID or ws://...]: remote viewer or local fork ─
+    //
+    // If the value starts with ws:// or wss://, connect to a remote relay.
+    // Otherwise behaves like --fork: load messages from an existing session.
+    if let Some(ref teleport_val) = cli.teleport.clone() {
+        if teleport_val.starts_with("ws://") || teleport_val.starts_with("wss://") {
+            let ws_url = teleport_val.clone();
+
+            // Extract auth token from ?token= query param (ws_url is passed
+            // to RemoteViewerConfig which parses http_base and session_id itself).
+            let token = ws_url
+                .split('?')
+                .nth(1)
+                .and_then(|q| {
+                    q.split('&').find_map(|p| {
+                        let mut kv = p.splitn(2, '=');
+                        let k = kv.next()?;
+                        let v = kv.next()?;
+                        if k == "token" { Some(v.to_string()) } else { None }
+                    })
+                });
+
+            let viewer_config = remote_viewer::RemoteViewerConfig {
+                ws_url,
+                auth_token: token,
+                readonly: cli.readonly,
+                session_name: cli.session_name.clone(),
+            };
+            return remote_viewer::run(viewer_config).await;
+        }
     }
 
     // ── --teleport [SESSION_ID]: resume / fork a previous session ─
@@ -291,8 +356,6 @@ pub async fn run() -> Result<()> {
     // read the file contents and use as the system prompt.
     let cli = resolve_system_prompt_file(cli)?;
 
-    // ── Resolve permission mode ────────────────────────────────
-    let permission_mode = resolve_permission_mode(&cli);
     tracing::info!(%permission_mode, "effective permission mode");
 
     // ── Print mode vs interactive REPL ─────────────────────────
@@ -308,10 +371,34 @@ pub async fn run() -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Initialise the `tracing-subscriber` with an env filter.
-fn init_tracing(verbose: bool) {
+///
+/// When `tui_mode` is true, logs are redirected to
+/// `~/.claude/logs/clauderust.log` to prevent them from corrupting the
+/// raw-terminal ratatui display.
+fn init_tracing(verbose: bool, tui_mode: bool) {
     let default_level = if verbose { "debug" } else { "warn" };
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(default_level));
+
+    if tui_mode {
+        // Redirect to a log file so stderr stays clean for the TUI.
+        let log_dir = claude_config::dirs::claude_dir().join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let log_path = log_dir.join("clauderust.log");
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_target(false)
+                .with_writer(file)
+                .compact()
+                .init();
+            return;
+        }
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -353,6 +440,13 @@ async fn dispatch_subcommand(cmd: &Command) -> Result<()> {
             println!("build date: {build_date}");
             println!("default model: {model}");
             Ok(())
+        }
+        Command::Relay { config } => commands::relay::run(config.clone()).await,
+        Command::Replay { session_id, speed } => {
+            commands::replay::run(session_id.clone(), *speed).await
+        }
+        Command::A2a { port, host, config } => {
+            commands::a2a::run(*port, host.clone(), config.clone()).await
         }
     }
 }

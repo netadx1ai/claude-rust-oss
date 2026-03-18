@@ -113,6 +113,172 @@ fn normalize_glob_input(input: &mut serde_json::Value) {
     normalize_alias(input, "noIgnore", "no_ignore");
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReadFileState, Tool, ToolContext};
+    use claude_permissions::checker::PermissionChecker;
+    use claude_permissions::PermissionMode;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_context(cwd: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: cwd.to_path_buf(),
+            permission_checker: Arc::new(PermissionChecker::new(
+                PermissionMode::BypassPermissions,
+                vec![],
+            )),
+            abort_signal: Arc::new(AtomicBool::new(false)),
+            read_file_state: Arc::new(RwLock::new(ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(HashMap::new())),
+            session_id: "test-session".to_string(),
+            os: "test".to_string(),
+            shell: "bash".to_string(),
+            preferred_shell: None,
+            agent_spawner: None,
+            denied_path_patterns: vec![],
+            mcp_manager: None,
+            token_saver: false,
+            skill_registry: None,
+        }
+    }
+
+    // ── validate_input ───────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_validate_input_empty_pattern_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        let input = serde_json::json!({ "pattern": "" });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_valid_pattern_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        let input = serde_json::json!({ "pattern": "**/*.rs" });
+        assert!(tool.validate_input(&input, &ctx).await.is_ok());
+    }
+
+    // ── execute_with_glob_crate (via execute) ────────────────────────────
+
+    #[tokio::test]
+    async fn test_glob_matches_rs_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("alpha.rs"), "fn main() {}").unwrap();
+        std::fs::write(tmp.path().join("beta.rs"), "fn foo() {}").unwrap();
+        std::fs::write(tmp.path().join("gamma.txt"), "plain text").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        let input = serde_json::json!({
+            "pattern": "*.rs",
+            "path": tmp.path().to_str().unwrap()
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("alpha.rs"), "should contain alpha.rs");
+                assert!(text.contains("beta.rs"), "should contain beta.rs");
+                assert!(!text.contains("gamma.txt"), "should not contain gamma.txt");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_glob_no_matches_returns_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("file.txt"), "content").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        let input = serde_json::json!({
+            "pattern": "*.rs",
+            "path": tmp.path().to_str().unwrap()
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(
+                    text.contains("No files matched"),
+                    "expected 'No files matched', got: {text}"
+                );
+            }
+            other => panic!("expected Text for no match, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_glob_recursive_pattern() {
+        let tmp = tempfile::tempdir().unwrap();
+        let subdir = tmp.path().join("subdir");
+        std::fs::create_dir(&subdir).unwrap();
+        std::fs::write(subdir.join("nested.rs"), "fn nested() {}").unwrap();
+        std::fs::write(tmp.path().join("top.rs"), "fn top() {}").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        let input = serde_json::json!({
+            "pattern": "**/*.rs",
+            "path": tmp.path().to_str().unwrap()
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("top.rs"), "should find top.rs");
+                assert!(text.contains("nested.rs"), "should find nested.rs");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_glob_nonexistent_directory_returns_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        let input = serde_json::json!({
+            "pattern": "*.rs",
+            "path": tmp.path().join("nonexistent").to_str().unwrap()
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("does not exist") || msg.contains("Directory"),
+                    "expected directory error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_glob_defaults_to_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("cwd_file.rs"), "fn cwd() {}").unwrap();
+
+        let mut ctx = make_context(tmp.path());
+        let tool = GlobTool;
+        // No "path" key — should default to cwd
+        let input = serde_json::json!({ "pattern": "*.rs" });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("cwd_file.rs"), "should find cwd_file.rs");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+}
+
 /// Execute file discovery using `rg --files --hidden --glob '<pattern>'`.
 /// Returns `None` if ripgrep is not available, so the caller can fall back.
 async fn execute_with_ripgrep(

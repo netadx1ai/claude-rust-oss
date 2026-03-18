@@ -712,4 +712,101 @@ mod tests {
         let text = placeholder_summary(42);
         assert!(text.contains("42"));
     }
+
+    // ------------------------------------------------------------------
+    // Additional CompactionConfig tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn compaction_config_default_keep_tail() {
+        let config = CompactionConfig::default();
+        assert_eq!(config.keep_tail, 8);
+        assert!(config.custom_instructions.is_none());
+    }
+
+    #[test]
+    fn compaction_config_default_model_name() {
+        let config = CompactionConfig::default();
+        assert!(!config.summarization_model.is_empty());
+    }
+
+    #[test]
+    fn compaction_config_blocking_limit_less_than_context_window() {
+        let config = CompactionConfig::default();
+        assert!(config.blocking_limit() < config.context_window);
+    }
+
+    #[test]
+    fn compaction_config_auto_threshold_less_than_blocking_limit() {
+        let config = CompactionConfig::default();
+        assert!(config.auto_threshold() < config.blocking_limit());
+    }
+
+    // ------------------------------------------------------------------
+    // Additional microcompact tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn microcompact_non_tool_result_blocks_unchanged() {
+        let messages = vec![
+            Message::user("plain text"),
+            Message::assistant("response"),
+        ];
+        let result = microcompact(&messages, 0);
+        assert_eq!(result.len(), 2);
+        // Text blocks should not be altered.
+        match &result[0].content[0] {
+            ContentBlock::Text(tb) => assert_eq!(tb.text, "plain text"),
+            _ => panic!("expected text block"),
+        }
+    }
+
+    #[test]
+    fn microcompact_preserves_message_count() {
+        let messages: Vec<Message> = (0..10)
+            .map(|i| Message::user(format!("msg {i}")))
+            .collect();
+        let result = microcompact(&messages, 3);
+        assert_eq!(result.len(), 10, "microcompact should not remove messages");
+    }
+
+    // ------------------------------------------------------------------
+    // CompactionStrategy serialization
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn compaction_strategy_serializes() {
+        let micro = serde_json::to_string(&CompactionStrategy::Micro).unwrap();
+        let auto = serde_json::to_string(&CompactionStrategy::Auto).unwrap();
+        let reactive = serde_json::to_string(&CompactionStrategy::Reactive).unwrap();
+        assert_eq!(micro, "\"Micro\"");
+        assert_eq!(auto, "\"Auto\"");
+        assert_eq!(reactive, "\"Reactive\"");
+    }
+
+    #[test]
+    fn compaction_strategy_round_trip() {
+        for strategy in [CompactionStrategy::Micro, CompactionStrategy::Auto, CompactionStrategy::Reactive] {
+            let json = serde_json::to_string(&strategy).unwrap();
+            let back: CompactionStrategy = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, strategy);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // is_at_blocking_limit edge cases
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn is_at_blocking_limit_zero_tokens() {
+        let config = CompactionConfig::default();
+        assert!(!is_at_blocking_limit(0, &config));
+    }
+
+    #[test]
+    fn estimate_tokens_grows_with_more_messages() {
+        let small = vec![Message::user("hi")];
+        let large: Vec<Message> = (0..20).map(|_| Message::user("hello world")).collect();
+        assert!(estimate_tokens(&large) > estimate_tokens(&small));
+    }
 }

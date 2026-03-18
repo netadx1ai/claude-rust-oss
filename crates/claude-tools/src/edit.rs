@@ -316,6 +316,361 @@ fn preserve_line_endings(content: &str, uses_crlf: bool) -> String {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReadFileState, Tool, ToolContext};
+    use claude_permissions::checker::PermissionChecker;
+    use claude_permissions::PermissionMode;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    fn make_context(cwd: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: cwd.to_path_buf(),
+            permission_checker: Arc::new(PermissionChecker::new(
+                PermissionMode::BypassPermissions,
+                vec![],
+            )),
+            abort_signal: Arc::new(AtomicBool::new(false)),
+            read_file_state: Arc::new(RwLock::new(ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(HashMap::new())),
+            session_id: "test-session".to_string(),
+            os: "test".to_string(),
+            shell: "bash".to_string(),
+            preferred_shell: None,
+            agent_spawner: None,
+            denied_path_patterns: vec![],
+            mcp_manager: None,
+            token_saver: false,
+            skill_registry: None,
+        }
+    }
+
+    /// Helper: write a file and mark it as read in the context.
+    async fn write_and_mark_read(ctx: &mut ToolContext, path: &std::path::Path, content: &str) {
+        std::fs::write(path, content).unwrap();
+        let metadata = std::fs::metadata(path).unwrap();
+        let mtime = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let mut state = ctx.read_file_state.write().await;
+        state.mark_read(path.to_path_buf(), mtime);
+    }
+
+    // ── detect_crlf ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_detect_crlf_lf_only() {
+        let data = b"line1\nline2\nline3\n";
+        assert!(!detect_crlf(data));
+    }
+
+    #[test]
+    fn test_detect_crlf_crlf() {
+        let data = b"line1\r\nline2\r\nline3\r\n";
+        assert!(detect_crlf(data));
+    }
+
+    #[test]
+    fn test_detect_crlf_mixed_prefers_crlf() {
+        // More CRLF than bare LF
+        let data = b"a\r\nb\r\nc\r\nd\ne\n";
+        assert!(detect_crlf(data));
+    }
+
+    #[test]
+    fn test_detect_crlf_empty() {
+        assert!(!detect_crlf(b""));
+    }
+
+    // ── preserve_line_endings ───────────────────────────────────────────
+
+    #[test]
+    fn test_preserve_line_endings_lf() {
+        let result = preserve_line_endings("a\nb\nc\n", false);
+        assert_eq!(result, "a\nb\nc\n");
+    }
+
+    #[test]
+    fn test_preserve_line_endings_crlf() {
+        let result = preserve_line_endings("a\nb\nc\n", true);
+        assert_eq!(result, "a\r\nb\r\nc\r\n");
+    }
+
+    #[test]
+    fn test_preserve_line_endings_lf_strips_crlf() {
+        let result = preserve_line_endings("a\r\nb\r\n", false);
+        assert_eq!(result, "a\nb\n");
+    }
+
+    // ── normalize_whitespace ─────────────────────────────────────────────
+
+    #[test]
+    fn test_normalize_whitespace_collapses_spaces() {
+        let result = normalize_whitespace("hello   world");
+        assert_eq!(result, "hello world");
+    }
+
+    #[test]
+    fn test_normalize_whitespace_collapses_tabs() {
+        let result = normalize_whitespace("hello\t\tworld");
+        assert_eq!(result, "hello world");
+    }
+
+    #[test]
+    fn test_normalize_whitespace_no_change_single_spaces() {
+        let result = normalize_whitespace("hello world");
+        assert_eq!(result, "hello world");
+    }
+
+    // ── content_hash ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_content_hash_deterministic() {
+        let s = "some content";
+        assert_eq!(content_hash(s), content_hash(s));
+    }
+
+    #[test]
+    fn test_content_hash_different_content() {
+        assert_ne!(content_hash("foo"), content_hash("bar"));
+    }
+
+    // ── validate_input ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_validate_input_same_old_new_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": "/tmp/test.txt",
+            "old_string": "same",
+            "new_string": "same"
+        });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_input_relative_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = make_context(tmp.path());
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": "relative.txt",
+            "old_string": "old",
+            "new_string": "new"
+        });
+        assert!(tool.validate_input(&input, &ctx).await.is_err());
+    }
+
+    // ── execute ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_edit_basic_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("edit_test.txt");
+        let mut ctx = make_context(tmp.path());
+        write_and_mark_read(&mut ctx, &file, "Hello World\nGoodbye World\n").await;
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "Hello World",
+            "new_string": "Hello Rust"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Replaced 1 occurrence"), "got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert!(content.contains("Hello Rust"));
+        assert!(content.contains("Goodbye World"));
+        assert!(!content.contains("Hello World"));
+    }
+
+    #[tokio::test]
+    async fn test_edit_old_string_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("not_found.txt");
+        let mut ctx = make_context(tmp.path());
+        write_and_mark_read(&mut ctx, &file, "some content here\n").await;
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "does not exist",
+            "new_string": "replacement"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("not found"),
+                    "expected 'not found', got: {msg}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_edit_multiple_occurrences_without_replace_all_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("multi.txt");
+        let mut ctx = make_context(tmp.path());
+        write_and_mark_read(&mut ctx, &file, "foo bar foo baz foo\n").await;
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "foo",
+            "new_string": "qux"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("3 times") || msg.contains("times"),
+                    "expected multiple occurrences error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_edit_replace_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("replace_all.txt");
+        let mut ctx = make_context(tmp.path());
+        write_and_mark_read(&mut ctx, &file, "cat cat cat\n").await;
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "cat",
+            "new_string": "dog",
+            "replace_all": true
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Replaced 3 occurrence"), "got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(content, "dog dog dog\n");
+    }
+
+    #[tokio::test]
+    async fn test_edit_file_does_not_exist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("nonexistent.txt");
+        let mut ctx = make_context(tmp.path());
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "anything",
+            "new_string": "replaced"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("does not exist"),
+                    "expected file not found error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_edit_without_read_first_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("no_read.txt");
+        std::fs::write(&file, "content here\n").unwrap();
+        let mut ctx = make_context(tmp.path());
+        // Intentionally NOT marking as read
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "content here",
+            "new_string": "new content"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Error(msg) => {
+                assert!(
+                    msg.contains("must Read") || msg.contains("read"),
+                    "expected read-first error, got: {msg}"
+                );
+            }
+            other => panic!("expected Error for no-read-first, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_edit_result_includes_diff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("diff_test.txt");
+        let mut ctx = make_context(tmp.path());
+        write_and_mark_read(&mut ctx, &file, "line1\nline2\nline3\n").await;
+
+        let tool = EditTool;
+        let input = serde_json::json!({
+            "file_path": file.to_str().unwrap(),
+            "old_string": "line2",
+            "new_string": "lineX"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                // Unified diff format includes --- and +++
+                assert!(text.contains("---") || text.contains("+++") || text.contains("-line2") || text.contains("+lineX"),
+                    "expected diff in output, got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_edit_camel_case_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("alias_test.txt");
+        let mut ctx = make_context(tmp.path());
+        write_and_mark_read(&mut ctx, &file, "original text\n").await;
+
+        let tool = EditTool;
+        // Use camelCase aliases
+        let input = serde_json::json!({
+            "filePath": file.to_str().unwrap(),
+            "oldString": "original text",
+            "newString": "modified text"
+        });
+        let result = tool.execute(input, &mut ctx).await.unwrap();
+        match result {
+            ToolResult::Text(text) => {
+                assert!(text.contains("Replaced 1 occurrence"), "got: {text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+}
+
 /// Normalize whitespace for comparison: collapse runs of spaces/tabs.
 fn normalize_whitespace(s: &str) -> String {
     let mut result = String::with_capacity(s.len());

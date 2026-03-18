@@ -417,3 +417,168 @@ mod tests_compact_tracking {
         assert!(tracker.should_compact(1000));
     }
 }
+
+#[cfg(test)]
+mod tests_classify {
+    use super::*;
+    use claude_api::types::{Message, StopReason, ToolUseBlock, Usage, ContentBlock};
+    use serde_json::json;
+
+    fn default_usage() -> Usage {
+        Usage::default()
+    }
+
+    // Helper: build a Message with a given stop reason and content.
+    fn make_message(stop_reason: Option<StopReason>, content: Vec<ContentBlock>) -> Message {
+        Message {
+            role: claude_api::types::Role::Assistant,
+            content,
+            model: None,
+            stop_reason,
+            id: None,
+            usage: None,
+        }
+    }
+
+    fn tool_use_block(id: &str, name: &str) -> ContentBlock {
+        ContentBlock::ToolUse(ToolUseBlock {
+            id: id.to_string(),
+            name: name.to_string(),
+            input: json!({}),
+            cache_control: None,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // EndTurn
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn end_turn_stop_reason_produces_end_turn_outcome() {
+        let msg = make_message(
+            Some(StopReason::EndTurn),
+            vec![ContentBlock::Text(claude_api::types::TextBlock {
+                text: "done".to_string(),
+                cache_control: None,
+                citations: vec![],
+            })],
+        );
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::EndTurn { .. } => {}
+            other => panic!("expected EndTurn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn none_stop_reason_without_tool_use_produces_end_turn() {
+        let msg = make_message(None, vec![]);
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::EndTurn { .. } => {}
+            other => panic!("expected EndTurn, got {:?}", other),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ToolUse
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn tool_use_stop_reason_produces_tool_use_outcome() {
+        let msg = make_message(
+            Some(StopReason::ToolUse),
+            vec![tool_use_block("id-1", "bash")],
+        );
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::ToolUse { tool_uses, .. } => {
+                assert_eq!(tool_uses.len(), 1);
+                assert_eq!(tool_uses[0].name, "bash");
+            }
+            other => panic!("expected ToolUse, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn none_stop_reason_with_tool_use_produces_tool_use_outcome() {
+        // Some models omit the stop_reason when using tools.
+        let msg = make_message(None, vec![tool_use_block("id-2", "read")]);
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::ToolUse { tool_uses, .. } => {
+                assert_eq!(tool_uses.len(), 1);
+                assert_eq!(tool_uses[0].name, "read");
+            }
+            other => panic!("expected ToolUse, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn multiple_tool_uses_all_extracted() {
+        let msg = make_message(
+            Some(StopReason::ToolUse),
+            vec![
+                tool_use_block("id-a", "bash"),
+                tool_use_block("id-b", "grep"),
+                tool_use_block("id-c", "read"),
+            ],
+        );
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::ToolUse { tool_uses, .. } => {
+                assert_eq!(tool_uses.len(), 3);
+                assert_eq!(tool_uses[0].name, "bash");
+                assert_eq!(tool_uses[1].name, "grep");
+                assert_eq!(tool_uses[2].name, "read");
+            }
+            other => panic!("expected ToolUse, got {:?}", other),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // MaxOutputTruncated
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn max_tokens_without_tool_use_produces_max_output_truncated() {
+        let msg = make_message(Some(StopReason::MaxTokens), vec![]);
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::MaxOutputTruncated { .. } => {}
+            other => panic!("expected MaxOutputTruncated, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn max_tokens_with_tool_use_produces_tool_use() {
+        // If max_tokens fires but there are completed tool_use blocks, treat as tool use.
+        let msg = make_message(
+            Some(StopReason::MaxTokens),
+            vec![tool_use_block("id-z", "write")],
+        );
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::ToolUse { .. } => {}
+            other => panic!("expected ToolUse (max_tokens with tools), got {:?}", other),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // TTFT propagation
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn ttft_is_propagated_to_outcome() {
+        let ttft = std::time::Duration::from_millis(150);
+        let msg = make_message(Some(StopReason::EndTurn), vec![]);
+        match classify_turn_outcome(msg, default_usage(), Some(ttft)) {
+            TurnOutcome::EndTurn { ttft: t, .. } => {
+                assert_eq!(t, Some(ttft));
+            }
+            other => panic!("expected EndTurn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn empty_content_end_turn_produces_end_turn() {
+        let msg = make_message(Some(StopReason::EndTurn), vec![]);
+        match classify_turn_outcome(msg, default_usage(), None) {
+            TurnOutcome::EndTurn { .. } => {}
+            other => panic!("expected EndTurn, got {:?}", other),
+        }
+    }
+}

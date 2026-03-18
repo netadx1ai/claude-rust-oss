@@ -19,6 +19,9 @@ pub mod streaming;
 pub mod types;
 pub mod usage;
 
+#[cfg(test)]
+mod tests;
+
 // Re-export key types at crate root for convenience.
 pub use client::AnthropicClient;
 pub use error::{ApiError, ApiErrorKind, ConnectionError};

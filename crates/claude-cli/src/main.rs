@@ -4,6 +4,7 @@ mod cli;
 mod commands;
 mod print_mode;
 mod repl;
+mod remote_viewer;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

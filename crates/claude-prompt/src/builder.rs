@@ -379,6 +379,8 @@ mod tests {
         }
     }
 
+    // --- build_system_prompt tests ---
+
     #[test]
     fn build_system_prompt_returns_non_empty_blocks() {
         let params = default_params();
@@ -420,9 +422,196 @@ mod tests {
     }
 
     #[test]
+    fn build_system_prompt_includes_cwd_in_environment_block() {
+        let mut params = default_params();
+        params.cwd = "/projects/my-app".to_string();
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("/projects/my-app"), "prompt should include cwd");
+    }
+
+    #[test]
+    fn build_system_prompt_includes_shell_in_environment_block() {
+        let mut params = default_params();
+        params.shell = "fish".to_string();
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("fish"), "prompt should include shell name");
+    }
+
+    #[test]
+    fn build_system_prompt_includes_platform_in_environment_block() {
+        let mut params = default_params();
+        params.platform = "linux".to_string();
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("linux"), "prompt should include platform");
+    }
+
+    #[test]
+    fn build_system_prompt_with_brief_mode_includes_brief_section() {
+        let mut params = default_params();
+        params.brief_mode = true;
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("Brief Mode"), "brief mode section should be present");
+    }
+
+    #[test]
+    fn build_system_prompt_without_brief_mode_omits_brief_section() {
+        let mut params = default_params();
+        params.brief_mode = false;
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains("Brief Mode"), "brief mode section should be absent");
+    }
+
+    #[test]
+    fn build_system_prompt_with_language_includes_language_section() {
+        let mut params = default_params();
+        params.language = Some("Japanese".to_string());
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("Japanese"), "language section should mention the language");
+    }
+
+    #[test]
+    fn build_system_prompt_with_auto_memory_includes_saved_memories() {
+        let mut params = default_params();
+        params.auto_memory = Some("User prefers concise responses.".to_string());
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("User prefers concise responses."), "saved memory content should appear");
+    }
+
+    #[test]
+    fn build_system_prompt_with_scratchpad_includes_scratchpad_section() {
+        let mut params = default_params();
+        params.scratchpad = Some("Work in progress on feature X.".to_string());
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("Work in progress on feature X."));
+    }
+
+    #[test]
+    fn build_system_prompt_with_fork_context_includes_frc_section() {
+        let mut params = default_params();
+        params.fork_context = Some(("session-abc".to_string(), "Prior summary text.".to_string()));
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("session-abc"), "fork context should include source session id");
+        assert!(combined.contains("Prior summary text."), "fork context should include summary");
+    }
+
+    #[test]
+    fn build_system_prompt_with_mcp_instructions_includes_mcp_section() {
+        let mut params = default_params();
+        params.mcp_instructions = vec!["Use the Slack MCP for notifications.".to_string()];
+        let blocks = build_system_prompt(&params);
+        let combined: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(combined.contains("Use the Slack MCP for notifications."));
+    }
+
+    #[test]
+    fn build_system_prompt_identity_block_has_global_cache() {
+        let params = default_params();
+        let blocks = build_system_prompt(&params);
+        assert_eq!(
+            blocks[0].cache_scope.as_deref(),
+            Some("global"),
+            "identity block should have global cache scope"
+        );
+    }
+
+    #[test]
+    fn build_system_prompt_environment_block_has_no_cache() {
+        // The environment block (cwd, shell, etc.) is dynamic and should NOT be cached.
+        let params = default_params();
+        let blocks = build_system_prompt(&params);
+        // Find the environment block — it contains the cwd string
+        let env_block = blocks.iter().find(|b| b.text.contains("/tmp/test") && b.text.contains("Environment"));
+        assert!(env_block.is_some(), "environment block must exist");
+        assert!(
+            env_block.unwrap().cache_scope.is_none(),
+            "environment block should have no cache scope"
+        );
+    }
+
+    // --- enrich_tool_description tests ---
+
+    #[test]
+    fn enrich_tool_description_bash_adds_cwd_context() {
+        let result = enrich_tool_description("Bash", "Run shell commands.", "/home/user/project");
+        assert!(result.contains("Run shell commands."), "should keep base description");
+        assert!(result.contains("/home/user/project"), "should add cwd for Bash");
+        assert!(result.contains("Current working directory"), "should label the cwd for Bash");
+    }
+
+    #[test]
+    fn enrich_tool_description_read_adds_project_root() {
+        let result = enrich_tool_description("Read", "Read a file.", "/workspace/myrepo");
+        assert!(result.contains("Read a file."), "should keep base description");
+        assert!(result.contains("/workspace/myrepo"), "should add cwd for Read");
+        assert!(result.contains("Project root"), "should use Project root label for Read");
+    }
+
+    #[test]
+    fn enrich_tool_description_edit_adds_project_root() {
+        let result = enrich_tool_description("Edit", "Edit a file.", "/workspace/myrepo");
+        assert!(result.contains("Project root"), "should add project root for Edit");
+    }
+
+    #[test]
+    fn enrich_tool_description_write_adds_project_root() {
+        let result = enrich_tool_description("Write", "Write a file.", "/workspace/myrepo");
+        assert!(result.contains("Project root"), "should add project root for Write");
+    }
+
+    #[test]
+    fn enrich_tool_description_glob_adds_project_root() {
+        let result = enrich_tool_description("Glob", "Find files by pattern.", "/workspace/myrepo");
+        assert!(result.contains("Project root"), "should add project root for Glob");
+    }
+
+    #[test]
+    fn enrich_tool_description_grep_adds_project_root() {
+        let result = enrich_tool_description("Grep", "Search file contents.", "/workspace/myrepo");
+        assert!(result.contains("Project root"), "should add project root for Grep");
+    }
+
+    #[test]
+    fn enrich_tool_description_unknown_tool_returns_unchanged() {
+        let base = "Some tool description.";
+        let result = enrich_tool_description("Agent", base, "/home/user");
+        assert_eq!(result, base, "unknown tool should return base description unchanged");
+    }
+
+    #[test]
+    fn enrich_tool_description_mcp_tool_returns_unchanged() {
+        let base = "Fetch data from Slack.";
+        let result = enrich_tool_description("mcp__slack__send", base, "/home/user");
+        assert_eq!(result, base, "MCP tool should return base description unchanged");
+    }
+
+    #[test]
+    fn enrich_tool_description_preserves_exact_cwd() {
+        let cwd = "/very/deep/nested/path/to/project";
+        let result = enrich_tool_description("Bash", "desc", cwd);
+        assert!(result.contains(cwd), "exact cwd path must appear in enriched description");
+    }
+
+    // --- private helper section tests ---
+
+    #[test]
     fn brief_mode_section_returns_some_when_enabled() {
         assert!(brief_mode_section(true).is_some());
         assert!(brief_mode_section(false).is_none());
+    }
+
+    #[test]
+    fn brief_mode_section_content_mentions_concise() {
+        let text = brief_mode_section(true).unwrap();
+        assert!(text.contains("concise"), "brief mode section should mention concise");
     }
 
     #[test]
@@ -432,10 +621,73 @@ mod tests {
     }
 
     #[test]
+    fn language_section_includes_language_value() {
+        let text = language_section(&Some("French".to_string())).unwrap();
+        assert!(text.contains("French"), "language section should contain the language");
+    }
+
+    #[test]
+    fn output_style_section_returns_some_when_set() {
+        let result = output_style_section(&Some("brief".to_string()));
+        assert!(result.is_some());
+        assert!(result.unwrap().contains("brief"));
+    }
+
+    #[test]
+    fn output_style_section_returns_none_when_unset() {
+        assert!(output_style_section(&None).is_none());
+    }
+
+    #[test]
     fn mcp_instructions_section_returns_none_when_empty() {
         assert!(mcp_instructions_section(&[]).is_none());
         let result = mcp_instructions_section(&["Do something".to_string()]);
         assert!(result.is_some());
         assert!(result.unwrap().contains("Do something"));
+    }
+
+    #[test]
+    fn mcp_instructions_section_joins_multiple_instructions() {
+        let instructions = vec![
+            "Use ToolA for X.".to_string(),
+            "Use ToolB for Y.".to_string(),
+        ];
+        let text = mcp_instructions_section(&instructions).unwrap();
+        assert!(text.contains("Use ToolA for X."));
+        assert!(text.contains("Use ToolB for Y."));
+    }
+
+    #[test]
+    fn scratchpad_section_returns_some_when_set() {
+        let result = scratchpad_section(&Some("My notes here.".to_string()));
+        assert!(result.is_some());
+        assert!(result.unwrap().contains("My notes here."));
+    }
+
+    #[test]
+    fn scratchpad_section_returns_none_when_unset() {
+        assert!(scratchpad_section(&None).is_none());
+    }
+
+    #[test]
+    fn auto_memory_content_section_formats_with_header() {
+        let result = auto_memory_content_section(&Some("- Prefers tabs.".to_string()));
+        assert!(result.is_some());
+        let text = result.unwrap();
+        assert!(text.contains("Saved Memories"), "should include Saved Memories header");
+        assert!(text.contains("Prefers tabs."), "should include memory content");
+    }
+
+    #[test]
+    fn system_prompt_block_new_has_no_cache_scope() {
+        let block = SystemPromptBlock::new("hello");
+        assert!(block.cache_scope.is_none());
+        assert_eq!(block.text, "hello");
+    }
+
+    #[test]
+    fn system_prompt_block_with_cache_has_scope() {
+        let block = SystemPromptBlock::with_cache("hello", "global");
+        assert_eq!(block.cache_scope.as_deref(), Some("global"));
     }
 }

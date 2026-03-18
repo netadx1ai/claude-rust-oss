@@ -22,3 +22,15 @@ tracing = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+axum = { workspace = true }
+axum-server = { workspace = true }
+rustls-pemfile = { workspace = true }
+dashmap = { workspace = true }
+tower-http = { workspace = true }
+tokio-tungstenite = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures = { workspace = true }

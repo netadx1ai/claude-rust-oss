@@ -1,0 +1,50 @@
+overlay/compact       compress conversation history/commit        stage and commit changes with ai message/simplify      review changed code for quality/batch         run a prompt on multiple files/debug         diagnose
+and fix errorsNavigation:Ctrl+R         fuzzy search historyCtrl+O         open transcript viewCtrl+T         toggle task panelCtrl+Alt+C     toggle copy mode (text selection)PgUp/PgDn      scroll outputCtrl+C
+abort streaming / quitCtrl+D         quitInput:Enter          send messageShift+Enter    newline in messageCtrl+E         open external editorTab            autocomplete slash commandVim mode (when vim_mode
+enabled):i/a/A/I/o/O    enter insert modeh/l/j/k        movementw/b/e          word movement0/$/^          line movementdd/yy/p/u      delete/yank/paste/undov              visual modeEsc            exit insert/visual
+mode
+
+> /u/CC_API_KEY=test CC_BASE_URL=http://localhost:8317 ./target/debug/clauderust
+
+
+
+> //model
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─                                          ─────────── ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         rl+C again to quit
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ claude-sonnet-4-6  | ↑0 ↓0 | $0.0000    2026-03-18T03:56:38.348660Z  WARN Streaming call failed (API error 401 (unknown): {"error":"Invalid API key"}), falling back to non-streamingPI key"}), falling back to non-streami
+┌ Input────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│tr aming fallback also failed: API error 401 (unknown): {"error":"Invalid API key"}1 (unknown): {"error":"Invalid API key"}                                                                                               │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

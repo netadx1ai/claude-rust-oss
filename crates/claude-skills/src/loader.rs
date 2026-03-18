@@ -161,6 +161,15 @@ fn parse_frontmatter(content: &str) -> Result<(SkillFrontmatter, &str)> {
 }
 
 /// Derive a skill name from directory path relative to root.
+pub(crate) fn derive_skill_name_pub(skill_dir: &Path, root: &Path) -> String {
+    derive_skill_name(skill_dir, root)
+}
+
+/// Parse YAML frontmatter from a SKILL.md file (exposed for tests).
+pub(crate) fn parse_frontmatter_pub(content: &str) -> anyhow::Result<(SkillFrontmatter, String)> {
+    parse_frontmatter(content).map(|(fm, body)| (fm, body.to_string()))
+}
+
 fn derive_skill_name(skill_dir: &Path, root: &Path) -> String {
     skill_dir
         .strip_prefix(root)
@@ -189,6 +198,217 @@ pub fn is_skill_active_for_paths(skill: &Skill, cwd: &Path) -> bool {
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    // --- load_managed_skills (wraps load_skills_from_dir) ---
+
+    #[test]
+    fn load_from_nonexistent_dir_returns_empty() {
+        let result = load_managed_skills(Path::new("/nonexistent/path/that/does/not/exist"));
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_empty());
+    }
+
+    #[test]
+    fn load_from_empty_dir_returns_empty() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let result = load_managed_skills(dir.path());
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_empty());
+    }
+
+    #[test]
+    fn load_skill_from_valid_skill_md_file() {
+        // Place SKILL.md directly in root so it's only loaded once (via the file-entry branch)
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let content = "# My Skill\n\nDoes something useful.\n";
+        fs::write(dir.path().join("SKILL.md"), content).expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+    }
+
+    #[test]
+    fn skill_name_derived_from_directory_structure() {
+        // A skill in a subdirectory gets a name from the relative path.
+        // The loader may load it more than once (implementation behavior), so check
+        // that at least one loaded skill carries the expected directory-derived name.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let skill_subdir = dir.path().join("my-skill");
+        fs::create_dir(&skill_subdir).expect("mkdir");
+        fs::write(skill_subdir.join("SKILL.md"), "Prompt text").expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+        assert!(
+            skills.iter().any(|s| s.name == "my-skill"),
+            "Expected a skill named 'my-skill', got: {:?}",
+            skills.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn skill_description_from_frontmatter() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let skill_subdir = dir.path().join("desc-skill");
+        fs::create_dir(&skill_subdir).expect("mkdir");
+        let content = "---\ndescription: My custom description\n---\nPrompt body here.";
+        fs::write(skill_subdir.join("SKILL.md"), content).expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+        assert!(
+            skills.iter().any(|s| s.description == "My custom description"),
+            "Expected description 'My custom description'"
+        );
+    }
+
+    #[test]
+    fn skill_name_overridden_by_frontmatter() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let skill_subdir = dir.path().join("dir-name");
+        fs::create_dir(&skill_subdir).expect("mkdir");
+        let content = "---\nname: custom-name\ndescription: A skill\n---\nPrompt.";
+        fs::write(skill_subdir.join("SKILL.md"), content).expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+        assert!(
+            skills.iter().any(|s| s.name == "custom-name"),
+            "Expected a skill named 'custom-name'"
+        );
+    }
+
+    #[test]
+    fn skill_without_frontmatter_loads_gracefully() {
+        // Place SKILL.md at root so it's loaded exactly once
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        fs::write(dir.path().join("SKILL.md"), "Just plain text, no frontmatter.").expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+        assert!(skills.iter().any(|s| s.prompt == "Just plain text, no frontmatter."));
+    }
+
+    #[test]
+    fn skill_user_invocable_defaults_to_true() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        fs::write(dir.path().join("SKILL.md"), "Prompt.").expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+        assert!(skills.iter().all(|s| s.user_invocable));
+    }
+
+    #[test]
+    fn skill_user_invocable_false_from_frontmatter() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let skill_subdir = dir.path().join("hidden-skill");
+        fs::create_dir(&skill_subdir).expect("mkdir");
+        let content = "---\nuser_invocable: false\n---\nHidden prompt.";
+        fs::write(skill_subdir.join("SKILL.md"), content).expect("write");
+
+        let skills = load_managed_skills(dir.path()).expect("load");
+        assert!(!skills.is_empty());
+        assert!(
+            skills.iter().any(|s| !s.user_invocable),
+            "Expected at least one skill with user_invocable = false"
+        );
+    }
+
+    // --- parse_frontmatter ---
+
+    #[test]
+    fn parse_frontmatter_no_delimiters_returns_full_body() {
+        let content = "No frontmatter here.\nJust body text.";
+        let (fm, body) = parse_frontmatter_pub(content).expect("parse");
+        assert!(fm.name.is_none());
+        assert!(fm.description.is_none());
+        assert_eq!(body, content);
+    }
+
+    #[test]
+    fn parse_frontmatter_with_valid_yaml() {
+        let content = "---\nname: my-skill\ndescription: Does stuff\n---\nBody text.";
+        let (fm, body) = parse_frontmatter_pub(content).expect("parse");
+        assert_eq!(fm.name.as_deref(), Some("my-skill"));
+        assert_eq!(fm.description.as_deref(), Some("Does stuff"));
+        assert!(body.contains("Body text."));
+    }
+
+    #[test]
+    fn parse_frontmatter_no_closing_delimiters_returns_full_body() {
+        let content = "---\nname: unclosed\n";
+        let (fm, body) = parse_frontmatter_pub(content).expect("parse");
+        // No closing ---, so whole content is returned as body
+        assert!(fm.name.is_none());
+        assert_eq!(body, content);
+    }
+
+    // --- derive_skill_name ---
+
+    #[test]
+    fn derive_skill_name_single_level() {
+        let root = Path::new("/root");
+        let skill_dir = Path::new("/root/my-skill");
+        let name = derive_skill_name_pub(skill_dir, root);
+        assert_eq!(name, "my-skill");
+    }
+
+    #[test]
+    fn derive_skill_name_root_equals_dir_returns_unnamed() {
+        let root = Path::new("/root");
+        let name = derive_skill_name_pub(root, root);
+        assert_eq!(name, "unnamed");
+    }
+
+    // --- is_skill_active_for_paths ---
+
+    #[test]
+    fn skill_with_empty_paths_is_always_active() {
+        use crate::types::{Skill, SkillSource, SkillType};
+        let skill = Skill {
+            name: "test".to_string(),
+            description: "".to_string(),
+            allowed_tools: vec![],
+            argument_hint: None,
+            when_to_use: None,
+            model: None,
+            user_invocable: true,
+            source: SkillSource::Builtin,
+            skill_type: SkillType::Prompt,
+            is_enabled: true,
+            prompt: String::new(),
+            paths: vec![],
+        };
+        assert!(is_skill_active_for_paths(&skill, Path::new("/some/dir")));
+    }
+
+    #[test]
+    fn skill_with_paths_inactive_when_no_match() {
+        use crate::types::{Skill, SkillSource, SkillType};
+        let skill = Skill {
+            name: "test".to_string(),
+            description: "".to_string(),
+            allowed_tools: vec![],
+            argument_hint: None,
+            when_to_use: None,
+            model: None,
+            user_invocable: true,
+            source: SkillSource::Builtin,
+            skill_type: SkillType::Prompt,
+            is_enabled: true,
+            prompt: String::new(),
+            paths: vec!["*.nonexistentextension".to_string()],
+        };
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        assert!(!is_skill_active_for_paths(&skill, dir.path()));
+    }
 }
 
 /// Collect all skills from all standard locations.

@@ -84,6 +84,28 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    fn project_md(path: &str, content: &str) -> ClaudeMdFile {
+        ClaudeMdFile {
+            path: PathBuf::from(path),
+            content: content.to_string(),
+            raw_content: content.to_string(),
+            file_type: ClaudeMdType::Project,
+            priority: 0,
+        }
+    }
+
+    fn user_md(path: &str, content: &str) -> ClaudeMdFile {
+        ClaudeMdFile {
+            path: PathBuf::from(path),
+            content: content.to_string(),
+            raw_content: content.to_string(),
+            file_type: ClaudeMdType::User,
+            priority: 0,
+        }
+    }
+
+    // --- build_system_reminder ---
+
     #[test]
     fn build_system_reminder_wraps_in_tags() {
         let result = build_system_reminder(&[], None, "2026-03-18");
@@ -101,6 +123,13 @@ mod tests {
     fn build_system_reminder_includes_date() {
         let result = build_system_reminder(&[], None, "2026-03-18");
         assert!(result.contains("2026-03-18"));
+    }
+
+    #[test]
+    fn build_system_reminder_date_is_formatted_with_label() {
+        let result = build_system_reminder(&[], None, "2026-03-18");
+        assert!(result.contains("# currentDate"), "should have currentDate header");
+        assert!(result.contains("Today's date is"), "should say Today's date is");
     }
 
     #[test]
@@ -125,6 +154,61 @@ mod tests {
     }
 
     #[test]
+    fn build_system_reminder_no_git_status_omits_git_section() {
+        let result = build_system_reminder(&[], None, "2026-03-18");
+        assert!(!result.contains("# gitStatus"), "gitStatus header should be absent when git_status is None");
+    }
+
+    #[test]
+    fn build_system_reminder_user_md_labels_correctly() {
+        let files = vec![user_md("/home/user/.claude/CLAUDE.md", "User prefs here.")];
+        let result = build_system_reminder(&files, None, "2026-03-18");
+        assert!(result.contains("User prefs here."), "user md content should appear");
+        assert!(result.contains("user's private global instructions"), "user md label should say private global");
+    }
+
+    #[test]
+    fn build_system_reminder_contains_important_instruction() {
+        let result = build_system_reminder(&[], None, "2026-03-18");
+        assert!(result.contains("IMPORTANT"), "should contain an IMPORTANT instruction");
+    }
+
+    #[test]
+    fn build_system_reminder_multiple_claude_md_files_all_appear() {
+        let files = vec![
+            project_md("/project/CLAUDE.md", "Project instructions."),
+            user_md("/home/user/.claude/CLAUDE.md", "User instructions."),
+        ];
+        let result = build_system_reminder(&files, None, "2026-03-18");
+        assert!(result.contains("Project instructions."), "project md should appear");
+        assert!(result.contains("User instructions."), "user md should appear");
+    }
+
+    #[test]
+    fn build_system_reminder_minimal_call_is_valid() {
+        // No CLAUDE.md files, no git status — should not panic, should produce valid output.
+        let result = build_system_reminder(&[], None, "2025-01-01");
+        assert!(!result.is_empty());
+        assert!(result.contains("2025-01-01"));
+    }
+
+    #[test]
+    fn build_system_reminder_local_md_labels_correctly() {
+        let files = vec![ClaudeMdFile {
+            path: PathBuf::from("/project/.claude/CLAUDE.md"),
+            content: "Local override content.".to_string(),
+            raw_content: "Local override content.".to_string(),
+            file_type: ClaudeMdType::Local,
+            priority: 0,
+        }];
+        let result = build_system_reminder(&files, None, "2026-03-18");
+        assert!(result.contains("Local override content."));
+        assert!(result.contains("local override instructions"), "local md should have correct label");
+    }
+
+    // --- combine_claude_md_content ---
+
+    #[test]
     fn combine_claude_md_content_joins_files() {
         let files = vec![
             ClaudeMdFile {
@@ -145,6 +229,26 @@ mod tests {
         let result = combine_claude_md_content(&files);
         assert!(result.contains("Content A"));
         assert!(result.contains("Content B"));
+    }
+
+    #[test]
+    fn combine_claude_md_content_empty_list_returns_empty() {
+        let result = combine_claude_md_content(&[]);
+        assert!(result.is_empty(), "combining no files should return empty string");
+    }
+
+    #[test]
+    fn combine_claude_md_content_single_file_no_separator() {
+        let files = vec![project_md("/project/CLAUDE.md", "Only content.")];
+        let result = combine_claude_md_content(&files);
+        assert!(result.contains("Only content."));
+    }
+
+    #[test]
+    fn combine_claude_md_content_includes_file_paths() {
+        let files = vec![project_md("/my/special/path/CLAUDE.md", "content here")];
+        let result = combine_claude_md_content(&files);
+        assert!(result.contains("/my/special/path/CLAUDE.md"), "should include the file path");
     }
 }
 

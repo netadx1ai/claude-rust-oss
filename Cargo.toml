@@ -38,6 +38,13 @@ reqwest-eventsource = "0.6"
 eventsource-stream = "0.2"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 
+# Relay server
+axum = { version = "0.7", features = ["ws", "macros"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+rustls-pemfile = "2"
+dashmap = "6"
+tower-http = { version = "0.5", features = ["cors"] }
+
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
@@ -72,6 +79,7 @@ image = "0.25"
 cron = "0.13"
 sha2 = "0.10"
 p256 = { version = "0.13", features = ["ecdsa", "jwk", "pem"] }
+open = "5"
 which = "7"
 shell-escape = "0.1"
 strip-ansi-escapes = "0.2"
