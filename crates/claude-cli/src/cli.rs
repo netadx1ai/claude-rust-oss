@@ -71,6 +71,10 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Authenticate with Anthropic via OAuth (creates an API key).
+    Login,
+    /// Log out and remove stored credentials.
+    Logout,
     /// Check for updates to Claude Code.
     Update,
     /// Print version information.
@@ -442,6 +446,8 @@ async fn dispatch_subcommand(cmd: &Command) -> Result<()> {
     match cmd {
         Command::Mcp { action } => commands::mcp::run(action).await,
         Command::Config { action } => commands::config::run(action).await,
+        Command::Login => commands::login::run().await,
+        Command::Logout => commands::login::logout().await,
         Command::Update => commands::update::run().await,
         Command::Version => {
             let version = env!("CARGO_PKG_VERSION");

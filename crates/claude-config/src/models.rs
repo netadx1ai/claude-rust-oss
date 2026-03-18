@@ -30,7 +30,7 @@ impl ModelId {
 
     /// Claude Sonnet 4.6 (latest).
     pub fn sonnet_4_6() -> Self {
-        Self::new("claude-sonnet-4-6-20250414")
+        Self::new("claude-sonnet-4-20250514")
     }
 
     /// Claude Haiku 4.5.

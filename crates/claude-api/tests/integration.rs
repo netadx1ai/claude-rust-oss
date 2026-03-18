@@ -23,6 +23,7 @@ fn make_client() -> AnthropicClient {
         base_url,
         api_version: "2023-06-01".to_string(),
         betas: Vec::new(),
+        ..ClientConfig::default()
     })
 }
 
@@ -118,6 +119,7 @@ async fn test_invalid_api_key() {
             .unwrap_or_else(|_| "http://localhost:8317".to_string()),
         api_version: "2023-06-01".to_string(),
         betas: Vec::new(),
+        ..ClientConfig::default()
     });
     let request = hello_request();
 

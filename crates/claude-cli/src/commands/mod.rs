@@ -4,6 +4,7 @@
 pub mod a2a;
 pub mod ag_ui;
 pub mod config;
+pub mod login;
 pub mod mcp;
 pub mod relay;
 pub mod replay;

@@ -66,10 +66,16 @@ impl AuthCredential {
 ///
 /// 1. `CC_API_KEY` env var (preferred) or `ANTHROPIC_API_KEY` (fallback)
 /// 2. `CLAUDE_CODE_SESSION_ACCESS_TOKEN` env var
-/// 3. macOS Keychain (via `security` CLI)
+/// 3. macOS Keychain — managed API key from Claude Code's `/login` flow
+/// 4. CLIProxyAPI auth files (`~/.cli-proxy-api/claude-*.json`) — OAuth token
+/// 5. macOS Keychain — Claude Code's OAuth token from `Claude Code-credentials`
+///
+/// For OAuth tokens (steps 4-5), the client sends requests directly to
+/// `api.anthropic.com` using Bearer auth with the same headers and body
+/// construction as CLIProxyAPI (thinking injection, beta flags, etc.).
 ///
 /// Returns an error if no valid credential is found.
-pub fn resolve_auth() -> Result<AuthCredential> {
+pub async fn resolve_auth() -> Result<AuthCredential> {
     // 1. API Key from CC_API_KEY.
     if let Some(key) = crate::env::EnvVars::api_key() {
         debug!("resolved auth via CC_API_KEY");
@@ -90,20 +96,175 @@ pub fn resolve_auth() -> Result<AuthCredential> {
         });
     }
 
-    // 3. macOS Keychain lookup.
-    if let Some(cred) = try_keychain_oauth()? {
-        debug!("resolved auth via macOS Keychain OAuth");
+    // 3. macOS Keychain: Claude Code's managed API key (from org:create_api_key flow).
+    if let Some(cred) = read_keychain_managed_api_key()? {
+        debug!("resolved auth via Claude Code managed API key");
+        return Ok(cred);
+    }
+
+    // 4. CLIProxyAPI auth files — use OAuth token directly.
+    if let Some(token) = read_cliproxy_claude_auth()? {
+        debug!("resolved auth via CLIProxyAPI Claude auth file (OAuth Bearer)");
+        return Ok(AuthCredential {
+            method: AuthMethod::OAuth,
+            token,
+            expires_at: None,
+        });
+    }
+
+    // 5. macOS Keychain: Claude Code's OAuth token.
+    if let Some(cred) = read_keychain_claude_code_credentials()? {
+        debug!("resolved auth via Claude Code keychain OAuth token");
         return Ok(cred);
     }
 
     bail!(
-        "no authentication credentials found. Set CC_API_KEY, \
-         CC_SESSION_TOKEN, or authenticate via OAuth."
+        "no authentication credentials found.\n\
+         \n\
+         Options:\n\
+         1. Set an API key:     export CC_API_KEY=sk-ant-...\n\
+         2. Run:                clauderust login\n\
+         3. Log in via Claude Code first, then retry."
     )
+}
+
+/// Read Claude OAuth token from CLIProxyAPI auth files (`~/.cli-proxy-api/claude-*.json`).
+fn read_cliproxy_claude_auth() -> Result<Option<String>> {
+    let auth_dir = directories::BaseDirs::new()
+        .map(|d| d.home_dir().join(".cli-proxy-api"))
+        .unwrap_or_default();
+
+    if !auth_dir.is_dir() {
+        return Ok(None);
+    }
+
+    for entry in std::fs::read_dir(&auth_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("claude-") && name.ends_with(".json") {
+            if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(token) = parsed.get("access_token").and_then(|v| v.as_str()) {
+                        if !token.is_empty() {
+                            debug!("found Claude auth in {:?}", entry.path());
+                            return Ok(Some(token.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Detect CLIProxyAPI's API key from its config file.
+fn detect_cliproxy_api_key() -> Result<Option<String>> {
+    let auth_dir = directories::BaseDirs::new()
+        .map(|d| d.home_dir().join(".cli-proxy-api"))
+        .unwrap_or_default();
+
+    // Check for config.yaml in the parent project or common locations.
+    let config_paths = [
+        auth_dir.join("../CLIProxyAPI/config.yaml"),
+        std::path::PathBuf::from("/Volumes/T7Shield/Work2026/CLIProxyAPI/config.yaml"),
+        auth_dir.join("config.yaml"),
+    ];
+
+    for path in &config_paths {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            // Simple YAML parse — look for first api-key value.
+            let mut in_api_keys = false;
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("api-keys:") {
+                    in_api_keys = true;
+                    continue;
+                }
+                if in_api_keys && trimmed.starts_with("- ") {
+                    let key = trimmed
+                        .trim_start_matches("- ")
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    if !key.is_empty() && !key.starts_with('#') {
+                        debug!("found CLIProxyAPI key from {:?}", path);
+                        return Ok(Some(key.to_string()));
+                    }
+                }
+                if in_api_keys && !trimmed.starts_with("- ") && !trimmed.is_empty() {
+                    in_api_keys = false;
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Read the managed API key from Claude Code's keychain entry.
+///
+/// Claude Code stores a real API key (created via `org:create_api_key` OAuth scope)
+/// in the macOS Keychain under service `"Claude Code"` with the current user as
+/// the account. The password is hex-encoded.
+fn read_keychain_managed_api_key() -> Result<Option<AuthCredential>> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+
+    let output = std::process::Command::new("security")
+        .args(["find-generic-password", "-s", "Claude Code", "-a", &whoami(), "-w"])
+        .output()
+        .context("failed to invoke `security` CLI")?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    let hex_str = String::from_utf8(output.stdout)
+        .context("keychain value is not valid UTF-8")?
+        .trim()
+        .to_string();
+
+    if hex_str.is_empty() {
+        return Ok(None);
+    }
+
+    // Claude Code stores the API key hex-encoded.
+    let api_key = match hex::decode(&hex_str) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .context("hex-decoded keychain value is not valid UTF-8")?,
+        Err(_) => {
+            // Might be stored as plain text in some versions.
+            hex_str
+        }
+    };
+
+    if api_key.is_empty() {
+        return Ok(None);
+    }
+
+    debug!("found managed API key in Claude Code keychain");
+    Ok(Some(AuthCredential {
+        method: AuthMethod::ApiKey,
+        token: api_key,
+        expires_at: None,
+    }))
+}
+
+/// Returns the current OS username.
+fn whoami() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "unknown".to_string())
 }
 
 /// Attempts to retrieve an OAuth token from macOS Keychain using the
 /// `security` command-line tool.
+///
+/// Tries two keychain entries in order:
+/// 1. `claude-code` — clauderust's own OAuth entry (plain token)
+/// 2. `Claude Code-credentials` — the official Claude Code (Node.js) entry
+///    which stores a JSON blob like `{"claudeAiOauth":{"accessToken":"..."}}`
 ///
 /// Returns `Ok(None)` on non-macOS platforms or if no token is stored.
 fn try_keychain_oauth() -> Result<Option<AuthCredential>> {
@@ -111,13 +272,28 @@ fn try_keychain_oauth() -> Result<Option<AuthCredential>> {
         return Ok(None);
     }
 
+    // 1. Try clauderust's own keychain entry first.
+    if let Some(cred) = read_keychain_plain("claude-code")? {
+        return Ok(Some(cred));
+    }
+
+    // 2. Fallback: read from official Claude Code's keychain entry.
+    if let Some(cred) = read_keychain_claude_code_credentials()? {
+        debug!("resolved auth via Claude Code keychain credentials");
+        return Ok(Some(cred));
+    }
+
+    Ok(None)
+}
+
+/// Read a plain token from a macOS Keychain generic-password entry.
+fn read_keychain_plain(service: &str) -> Result<Option<AuthCredential>> {
     let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", "claude-code", "-w"])
+        .args(["find-generic-password", "-s", service, "-w"])
         .output()
         .context("failed to invoke `security` CLI")?;
 
     if !output.status.success() {
-        // No keychain entry found — not an error, just absent.
         return Ok(None);
     }
 
@@ -135,6 +311,51 @@ fn try_keychain_oauth() -> Result<Option<AuthCredential>> {
         token,
         expires_at: None,
     }))
+}
+
+/// Read OAuth credentials from the official Claude Code (Node.js) keychain
+/// entry (`Claude Code-credentials`), which stores a JSON blob:
+///
+/// ```json
+/// {"claudeAiOauth":{"accessToken":"sk-ant-oat01-...","refreshToken":"..."}}
+/// ```
+fn read_keychain_claude_code_credentials() -> Result<Option<AuthCredential>> {
+    let output = std::process::Command::new("security")
+        .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        .output()
+        .context("failed to invoke `security` CLI")?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    let raw = String::from_utf8(output.stdout)
+        .context("keychain token is not valid UTF-8")?
+        .trim()
+        .to_string();
+
+    if raw.is_empty() {
+        return Ok(None);
+    }
+
+    // Parse the JSON blob to extract the OAuth access token.
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .context("Claude Code keychain entry is not valid JSON")?;
+
+    let access_token = parsed
+        .get("claudeAiOauth")
+        .and_then(|v| v.get("accessToken"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    match access_token {
+        Some(token) if !token.is_empty() => Ok(Some(AuthCredential {
+            method: AuthMethod::OAuth,
+            token,
+            expires_at: None,
+        })),
+        _ => Ok(None),
+    }
 }
 
 /// Stores an OAuth token in the macOS Keychain.
@@ -184,8 +405,120 @@ pub struct OAuthConfig {
     pub auth_url: String,
     /// The token exchange endpoint URL.
     pub token_url: String,
+    /// The create-API-key endpoint URL (for `org:create_api_key` scope).
+    pub api_key_url: String,
+    /// OAuth scopes to request.
+    pub scopes: Vec<String>,
     /// Inclusive port range used to bind the local callback server.
     pub redirect_port_range: (u16, u16),
+}
+
+impl OAuthConfig {
+    /// Production config for Claude.ai subscribers (Max/Pro).
+    /// Uses `claude.ai/oauth/authorize` and requests all Claude Code scopes
+    /// including `org:create_api_key` for API key creation.
+    pub fn claude_ai() -> Self {
+        Self {
+            client_id: "9d1c250a-e61b-44d9-88ed-5944d1962f5e".to_string(),
+            auth_url: "https://claude.ai/oauth/authorize".to_string(),
+            token_url: "https://platform.claude.com/v1/oauth/token".to_string(),
+            api_key_url: "https://api.anthropic.com/api/oauth/claude_cli/create_api_key"
+                .to_string(),
+            scopes: vec![
+                "org:create_api_key".to_string(),
+                "user:profile".to_string(),
+                "user:inference".to_string(),
+                "user:sessions:claude_code".to_string(),
+                "user:mcp_servers".to_string(),
+                "user:file_upload".to_string(),
+            ],
+            redirect_port_range: (54545, 54554),
+        }
+    }
+
+    /// Production config for Anthropic API/Console users.
+    /// Uses `platform.claude.com/oauth/authorize`.
+    pub fn console() -> Self {
+        Self {
+            auth_url: "https://platform.claude.com/oauth/authorize".to_string(),
+            ..Self::claude_ai()
+        }
+    }
+}
+
+impl Default for OAuthConfig {
+    fn default() -> Self {
+        Self::claude_ai()
+    }
+}
+
+/// Response from the create-API-key endpoint.
+#[derive(Debug, Deserialize)]
+struct CreateApiKeyResponse {
+    #[serde(default)]
+    raw_key: Option<String>,
+}
+
+/// Use an OAuth access token to create a real API key via the
+/// `org:create_api_key` endpoint.
+///
+/// Returns `Ok(None)` if the server accepted the request but didn't return a key.
+pub async fn create_api_key(oauth_token: &str, api_key_url: &str) -> Result<Option<String>> {
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(api_key_url)
+        .header("Authorization", format!("Bearer {}", oauth_token))
+        .send()
+        .await
+        .context("create_api_key request failed")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("create_api_key failed (HTTP {status}): {body}");
+    }
+
+    let resp_body: CreateApiKeyResponse =
+        resp.json().await.context("invalid create_api_key response")?;
+    Ok(resp_body.raw_key)
+}
+
+/// Store a managed API key in the macOS Keychain under service `"Claude Code"`.
+///
+/// The key is hex-encoded before storage (matching Claude Code's format).
+pub fn store_managed_api_key(api_key: &str) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        bail!("Keychain storage is only supported on macOS");
+    }
+
+    let service = "Claude Code";
+    let account = whoami();
+    let hex_key = hex::encode(api_key.as_bytes());
+
+    // Use `security -i` with stdin to avoid shell escaping issues.
+    let stdin_cmd = format!(
+        "add-generic-password -U -a \"{account}\" -s \"{service}\" -X \"{hex_key}\"\n"
+    );
+
+    let status = std::process::Command::new("security")
+        .arg("-i")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            if let Some(ref mut stdin) = child.stdin {
+                stdin.write_all(stdin_cmd.as_bytes())?;
+            }
+            child.wait()
+        })
+        .context("failed to store API key in macOS Keychain")?;
+
+    if !status.success() {
+        bail!("security command failed when storing API key");
+    }
+
+    debug!("stored managed API key in macOS Keychain");
+    Ok(())
 }
 
 /// PKCE code verifier / challenge pair.
@@ -238,26 +571,34 @@ fn generate_pkce_pair() -> PkcePair {
 /// 3. Open the user's default browser to the authorization URL.
 /// 4. Wait for the callback containing the authorization `code`.
 /// 5. Exchange the code + code-verifier for access/refresh tokens.
-/// 6. Store the access token in the macOS Keychain.
-/// 7. Return the resulting [`AuthCredential`].
+/// 6. If the token has `org:create_api_key` scope, create a real API key.
+/// 7. Store the API key (or OAuth token) in the macOS Keychain.
+/// 8. Return the resulting [`AuthCredential`].
 pub async fn oauth_browser_flow(config: &OAuthConfig) -> Result<AuthCredential> {
     let pkce = generate_pkce_pair();
 
     // 1. Bind a local callback server on a random port within the range.
     let listener = bind_callback_listener(config.redirect_port_range).await?;
     let local_addr = listener.local_addr()?;
-    let redirect_uri = format!("http://127.0.0.1:{}/callback", local_addr.port());
+    let redirect_uri = format!("http://localhost:{}/callback", local_addr.port());
 
     debug!(port = local_addr.port(), "callback server listening");
 
     // 2. Build the authorization URL and open the browser.
-    let auth_url = format!(
-        "{}?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&scope=openid%20profile%20email",
-        config.auth_url,
-        urlencoding::encode(&config.client_id),
-        urlencoding::encode(&redirect_uri),
-        urlencoding::encode(&pkce.challenge),
-    );
+    let scopes = config.scopes.join(" ");
+    let state = uuid::Uuid::new_v4().to_string();
+    let mut auth_url = reqwest::Url::parse(&config.auth_url)
+        .context("invalid auth_url in OAuthConfig")?;
+    auth_url.query_pairs_mut()
+        .append_pair("code", "true")
+        .append_pair("client_id", &config.client_id)
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("code_challenge", &pkce.challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("scope", &scopes)
+        .append_pair("state", &state);
+    let auth_url = auth_url.to_string();
 
     info!("opening browser for OAuth authorization");
     open::that(&auth_url).context("failed to open browser")?;
@@ -266,14 +607,39 @@ pub async fn oauth_browser_flow(config: &OAuthConfig) -> Result<AuthCredential> 
     let code = wait_for_callback(listener).await?;
 
     // 4. Exchange the authorization code for tokens.
-    let credential = exchange_code(&code, &pkce.verifier, &redirect_uri, config).await?;
+    let oauth_cred = exchange_code(&code, &state, &pkce.verifier, &redirect_uri, config).await?;
 
-    // 5. Store the token in macOS Keychain.
-    if let Err(e) = store_oauth_token(&credential.token) {
+    // 5. Try to create a real API key via org:create_api_key.
+    if config.scopes.iter().any(|s| s == "org:create_api_key") {
+        info!("creating API key via org:create_api_key …");
+        match create_api_key(&oauth_cred.token, &config.api_key_url).await {
+            Ok(Some(api_key)) => {
+                info!("API key created successfully");
+                // Store in keychain for future use.
+                if let Err(e) = store_managed_api_key(&api_key) {
+                    debug!("failed to store managed API key in keychain: {e}");
+                }
+                return Ok(AuthCredential {
+                    method: AuthMethod::ApiKey,
+                    token: api_key,
+                    expires_at: None,
+                });
+            }
+            Ok(None) => {
+                info!("server did not return an API key; falling back to OAuth token");
+            }
+            Err(e) => {
+                info!("create_api_key failed ({e}); falling back to OAuth token");
+            }
+        }
+    }
+
+    // 6. Fallback: store the OAuth token directly.
+    if let Err(e) = store_oauth_token(&oauth_cred.token) {
         debug!("failed to store token in keychain: {e}");
     }
 
-    Ok(credential)
+    Ok(oauth_cred)
 }
 
 /// Refresh an expired OAuth token using the refresh-token grant.
@@ -379,6 +745,7 @@ fn extract_query_param(path: &str, key: &str) -> Option<String> {
 /// Exchange the authorization code for tokens via the token endpoint.
 async fn exchange_code(
     code: &str,
+    state: &str,
     code_verifier: &str,
     redirect_uri: &str,
     config: &OAuthConfig,
@@ -386,13 +753,14 @@ async fn exchange_code(
     let client = reqwest::Client::new();
     let resp = client
         .post(&config.token_url)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", &config.client_id),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", code_verifier),
-        ])
+        .json(&serde_json::json!({
+            "grant_type": "authorization_code",
+            "client_id": config.client_id,
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+            "state": state,
+        }))
         .send()
         .await
         .context("token exchange request failed")?;
