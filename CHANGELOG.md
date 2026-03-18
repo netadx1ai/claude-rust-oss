@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.7] - 2026-03-19
+
+### Changed
+- **ag-ui**: replaced stub echo agent with real `AgentLoop` — live claude api streaming with 15 tools
+- **ag-ui**: `AgUiServer::new()` now async — resolves auth, builds tool registry, system prompt
+- **ag-ui**: default model `claude-sonnet-4-5-20250929`
+
+### Fixed
+- **claude-ui**: rewrote SSE client to use `ReadableStream` incremental parsing (`.text().await` hung forever)
+- **claude-ui**: added `ReaderGuard` RAII to cancel reader on drop (resource leak fix)
+- **claude-ui**: replaced per-line String reallocation with single `buffer.drain()` (O(n²) → O(n))
+- **claude-ui**: added `JsResultExt` trait to eliminate 9 repetitive `map_err` calls
+- **claude-ui**: dropped unused `eventsource` feature from gloo-net
+- **ag-ui**: fixed conversation mutex deadlock — extract before `agent_loop.run()`, put back after
+
 ## [0.12.6] - 2026-03-18
 
 ### Fixed
