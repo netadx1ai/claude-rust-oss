@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.3] - 2026-03-18
+
+### Fixed
+- **TUI performance**: event batching (drain up to 64 queued events before redraw) eliminates per-chunk redraws during streaming
+- **TUI performance**: line cache with dirty flag — markdown/syntect only re-parsed when messages change, not every 80ms frame
+- **TUI performance**: cached wrapped line count — scroll bounds recomputed only on content change or terminal resize
+- **TUI performance**: fixed streaming buffer clone — first chunk no longer clones entire buffer
+- **TUI performance**: spinner tick only marks dirty when ToolProgress messages exist
+
+### Lessons Learned
+- ratatui Paragraph with Wrap + scroll is O(n) on all content — caching rendered lines is essential for long conversations
+- event batching is critical when streaming produces hundreds of events/sec — drawing after every event freezes the UI
+- separating line building (mutable) from widget rendering (immutable) enables cache-before-draw pattern
+
 ## [0.12.2] - 2026-03-18
 
 ### Added
