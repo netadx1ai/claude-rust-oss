@@ -10,7 +10,7 @@ pub struct InstanceConfig {
     pub auth_token: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunState {
     Idle,
     Running,
