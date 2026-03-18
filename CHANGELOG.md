@@ -15,6 +15,10 @@
 
 ### Fixed
 - **TUI mouse**: mouse capture OFF by default — native text selection works; Ctrl+Alt+C toggles scroll mode
+- **TUI `toggle_thinking`**: missing dirty flag — collapsing/expanding thinking blocks now redraws correctly
+- **`compact()` double clone**: use `into_iter()` move instead of `.clone()` in zip loop; added `debug_assert_eq!`
+- **`register_builtin_skills()` dedup**: now uses `list_builtin_skills()` as single source of truth
+- **TUI `prepare_output` skip**: early return when cache is clean and width unchanged — avoids redundant `compute_layout` per frame
 
 ## [0.12.4] - 2026-03-18
 

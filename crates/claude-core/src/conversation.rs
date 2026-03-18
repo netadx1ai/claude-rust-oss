@@ -156,6 +156,24 @@ impl Conversation {
         self.messages = messages;
     }
 
+    /// Compact the conversation by trimming old tool results and keeping recent
+    /// messages intact. An optional `focus` topic is logged but currently unused
+    /// (future: could be used to guide LLM-based summarisation).
+    pub fn compact(&mut self, _focus: Option<&str>) {
+        use crate::compaction::microcompact;
+        let api_msgs: Vec<_> = self.messages.iter().map(|m| m.message.clone()).collect();
+        let compacted = microcompact(&api_msgs, 6); // keep last 6 messages untouched
+        debug_assert_eq!(
+            self.messages.len(),
+            compacted.len(),
+            "microcompact must return same number of messages"
+        );
+        // Move (not clone) compacted messages back into conversation.
+        for (cm, new_msg) in self.messages.iter_mut().zip(compacted.into_iter()) {
+            cm.message = new_msg;
+        }
+    }
+
     /// Estimate the total token count (rough heuristic: ~4 chars per token).
     pub fn estimated_tokens(&self) -> u64 {
         let total_chars: u64 = self
