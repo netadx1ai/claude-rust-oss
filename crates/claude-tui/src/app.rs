@@ -724,7 +724,7 @@ impl App {
             session_info: String::new(),
             last_ctrl_c: None,
             skill_items: Vec::new(),
-            copy_mode: false,
+            copy_mode: true,
             abort_flag,
             last_agent_event: None,
             stall_hint_shown: false,
@@ -1361,7 +1361,9 @@ impl App {
     pub fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        // Start with mouse capture OFF so native text selection works by default.
+        // Users can press Ctrl+Alt+C to enable mouse capture for scroll support.
+        execute!(stdout, EnterAlternateScreen)?;
         let backend = CrosstermBackend::new(stdout);
         let terminal = Terminal::new(backend)?;
         Ok(terminal)
@@ -1385,10 +1387,10 @@ impl App {
         self.copy_mode = !self.copy_mode;
         if self.copy_mode {
             let _ = execute!(std::io::stdout(), DisableMouseCapture);
-            self.status.set_flash("copy mode ON — select text with mouse; press Ctrl+Alt+C to exit");
+            self.status.set_flash("mouse select ON — select & copy text with mouse (Ctrl+Alt+C to toggle)");
         } else {
             let _ = execute!(std::io::stdout(), EnableMouseCapture);
-            self.status.set_flash("copy mode OFF");
+            self.status.set_flash("mouse scroll ON — scroll with mouse wheel (Ctrl+Alt+C to toggle)");
         }
     }
 
@@ -1414,12 +1416,11 @@ impl App {
             .arg(tmp.path())
             .status()?;
 
-        // Re-setup terminal.
+        // Re-setup terminal (no mouse capture by default).
         enable_raw_mode()?;
         execute!(
             terminal.backend_mut(),
-            EnterAlternateScreen,
-            EnableMouseCapture
+            EnterAlternateScreen
         )?;
         terminal.clear()?;
 

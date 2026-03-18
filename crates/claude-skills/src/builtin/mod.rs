@@ -27,22 +27,48 @@ pub fn commit_skill() -> Skill {
 
 const COMMIT_PROMPT: &str = r#"# Git Commit Skill
 
-Only create commits when requested by the user. If unclear, ask first. When the user asks you to create a new git commit, follow these steps carefully:
+Only create commits when requested by the user. If unclear, ask first.
 
 ## Git Safety Protocol
 - NEVER update the git config
 - NEVER run destructive git commands (push --force, reset --hard, checkout ., restore ., clean -f, branch -D) unless the user explicitly requests these actions
 - NEVER skip hooks (--no-verify, --no-gpg-sign, etc) unless the user explicitly requests it
-- NEVER run force push to main/master, warn the user if they request it
-- CRITICAL: Always create NEW commits rather than amending, unless the user explicitly requests a git amend
+- NEVER run force push to main/master — warn the user if they request it
+- CRITICAL: Always create NEW commits rather than amending, unless the user explicitly requests a git amend. When a pre-commit hook fails, the commit did NOT happen — so --amend would modify the PREVIOUS commit, destroying work. Instead: fix the issue, re-stage, create a NEW commit.
+- When staging files, prefer adding specific files by name rather than `git add -A` or `git add .`, which can accidentally include secrets (.env, credentials) or large binaries.
 
 ## Steps
-1. Run `git status` and `git diff` to see all changes
-2. Analyze all staged changes and draft a commit message:
-   - Summarize the nature of the changes (new feature, bug fix, refactoring, etc.)
-   - Draft a concise (1-2 sentences) commit message focusing on the "why"
-3. Stage relevant files and create the commit
-4. Run `git status` after the commit to verify success
+
+1. **Gather context** — run these in parallel:
+   - `git status` (never use -uall flag)
+   - `git diff` and `git diff --staged` to see all changes
+   - `git log --oneline -5` to match the repo's commit message style
+
+2. **Analyze changes** — look at ALL staged and unstaged changes:
+   - Classify: new feature, enhancement, bug fix, refactoring, test, docs, chore
+   - Ensure "add" means wholly new, "update" means enhancement, "fix" means bug fix
+   - Do NOT commit files that likely contain secrets (.env, credentials.json, etc.)
+
+3. **Draft commit message**:
+   - One-line summary (imperative mood, under 72 chars) focusing on the "why"
+   - Optional body paragraph for complex changes
+   - End with: `Co-Authored-By: Claude <noreply@anthropic.com>`
+
+4. **Stage and commit**:
+   - Stage specific files by name
+   - Use a HEREDOC for the message to preserve formatting:
+     ```
+     git commit -m "$(cat <<'EOF'
+     commit message here
+
+     Co-Authored-By: Claude <noreply@anthropic.com>
+     EOF
+     )"
+     ```
+
+5. **Verify** — run `git status` after commit to confirm success.
+
+6. **If pre-commit hook fails**: fix the issue, re-stage, and create a NEW commit (never amend).
 
 ## Arguments
 $ARGUMENTS
@@ -116,14 +142,43 @@ pub fn batch_skill() -> Skill {
 
 const BATCH_PROMPT: &str = r#"# Batch Processing Skill
 
-Execute multiple tasks in parallel using git worktrees for isolation.
+Run a prompt across multiple files or targets in parallel, using git worktrees for isolation.
+
+## Argument Format
+`<prompt> <file_glob_or_list>`
+
+Examples:
+- `/batch "add docstrings" src/**/*.rs`
+- `/batch "convert to TypeScript" src/utils/*.js src/helpers/*.js`
+- `/batch "fix lint errors" $(git diff --name-only)`
 
 ## Process
-1. Parse the task description into independent sub-tasks
-2. For each sub-task, create a git worktree
-3. Execute each sub-task in its own worktree
-4. Collect results and report back
-5. Clean up worktrees
+
+1. **Parse targets**: Expand globs and collect the list of files/targets.
+2. **Validate**: Ensure all targets exist. Report missing files and skip them.
+3. **Plan sub-tasks**: Create one sub-task per file. Each sub-task gets:
+   - The user's prompt
+   - The specific file path as context
+4. **Execute in parallel**:
+   - Use the Agent tool with `isolation: "worktree"` for each sub-task
+   - Each agent works on an isolated copy of the repo
+   - Run up to 4 agents concurrently (avoid overwhelming the system)
+5. **Collect results**:
+   - For each sub-task, note: file path, success/failure, summary of changes
+   - If a worktree agent made changes, report its branch name
+6. **Report**:
+   - Print a summary table: `| File | Status | Summary |`
+   - List any failures with error details
+   - Suggest next steps (e.g., "run `/batch merge` to merge all branches")
+
+## Error Handling
+- If a sub-task fails, continue with remaining tasks (do not abort batch)
+- Report all failures at the end
+- Clean up worktrees even on failure
+
+## Safety
+- Never modify the main working tree directly — all changes happen in worktrees
+- The user must explicitly merge results back
 
 ## Tasks
 $ARGUMENTS
@@ -154,14 +209,43 @@ pub fn loop_skill() -> Skill {
 
 const LOOP_PROMPT: &str = r#"# Loop Skill
 
-Run a recurring task at a specified interval.
+Run a prompt or slash command on a recurring interval.
 
-## Process
-1. Parse the interval and command from arguments
-2. Execute the command
-3. Wait for the specified interval
-4. Repeat until stopped or a condition is met
-5. Report cumulative results
+## Argument Format
+`<interval> <command_or_prompt>`
+
+Examples:
+- `/loop 5m /commit` — commit every 5 minutes
+- `/loop 10s cargo test` — run tests every 10 seconds
+- `/loop 1h check deploy status` — check deploy hourly
+- `/loop /status` — defaults to 10m interval
+
+## Interval Parsing
+- `Ns` or `Nsec` — seconds
+- `Nm` or `Nmin` — minutes
+- `Nh` or `Nhr` — hours
+- If no interval is recognized, default to **10 minutes**
+- If the first argument looks like a slash command (starts with `/`), treat it as the command with default interval
+
+## Execution Loop
+
+For each iteration:
+1. Print `[iteration N] [HH:MM:SS]` header
+2. Execute the command (run it as a prompt or invoke the slash command)
+3. Print a one-line result summary
+4. Sleep for the specified interval
+5. Repeat
+
+## Stopping Conditions
+- The user presses Ctrl+C or sends an interrupt
+- A maximum of 100 iterations (safety limit)
+- The command fails 3 consecutive times
+
+## Output
+After stopping, print a summary:
+- Total iterations completed
+- Total elapsed time
+- Notable results or state changes across iterations
 
 ## Configuration
 $ARGUMENTS
@@ -330,18 +414,50 @@ const INSIGHTS_PROMPT: &str = r#"# Insights Skill
 
 Analyze Claude Code session history and usage patterns.
 
-## Capabilities
-- Review past sessions and their outcomes
-- Identify frequently used tools and skills
-- Analyze token usage and cost patterns
-- Surface common workflows and patterns
-- Show project activity over time
+## Data Sources
+- `~/.claude/projects/` — project-specific session data
+- `~/.claude/sessions/` — global session history (if present)
+- `~/.claude/settings.json` — user configuration
+- Git log of the current repository — commit frequency and patterns
+
+## Analysis Categories
+
+### Token Usage & Cost
+- Total input/output tokens across recent sessions
+- Cost per session and cumulative cost
+- Token usage trends (increasing, stable, decreasing)
+- Most expensive sessions and why
+
+### Tool Usage
+- Most frequently used tools (Bash, Read, Edit, Grep, etc.)
+- Tool success/failure rates
+- Average tool calls per session
+
+### Skill Usage
+- Most invoked slash commands and skills
+- Common workflows (e.g., edit → test → commit)
+
+### Session Patterns
+- Average session duration and message count
+- Peak usage times (by hour/day if timestamps available)
+- Session topics and categories
+
+### Project Activity
+- Files most frequently modified via Claude Code
+- Commits created by Claude Code vs. manual commits (look for Co-Authored-By)
+
+## Output Format
+
+Present findings as:
+1. **Summary** — 3-5 key insights in bullet points
+2. **Tables** — formatted data tables for detailed metrics
+3. **Recommendations** — actionable suggestions based on patterns
 
 ## Process
-1. Read session data from ~/.claude/projects/ and ~/.claude/sessions/
-2. Parse session metadata and messages
-3. Aggregate and analyze the data
-4. Present findings in a clear, actionable format
+1. Scan data sources using Glob and Read tools
+2. Parse JSON session files and extract metrics
+3. Aggregate across sessions
+4. Format and present results
 
 ## Query
 $ARGUMENTS
@@ -461,20 +577,95 @@ pub fn claude_in_chrome_skill() -> Skill {
 
 const CLAUDE_IN_CHROME_PROMPT: &str = r#"# Claude in Chrome Skill
 
-Automate browser interactions via the Claude Code Chrome extension.
-
-## Capabilities
-- Navigate to URLs and interact with web pages
-- Read page content and extract information
-- Fill forms, click buttons, and perform actions
-- Take screenshots for visual verification
-- Execute JavaScript in the browser context
+Automate browser interactions using Chrome DevTools Protocol (CDP).
 
 ## Prerequisites
-- Claude Code Chrome extension must be installed and connected
-- Chrome browser must be running with the extension active
+- Google Chrome or Chromium must be running with remote debugging enabled:
+  `chrome --remote-debugging-port=9222`
+- OR: the Claude Code Chrome extension must be installed and connected
+
+## Capabilities
+- Navigate to URLs and wait for page load
+- Read page content (DOM text, HTML structure)
+- Fill forms, click buttons, submit forms
+- Take screenshots (full page or element)
+- Execute JavaScript in the page context
+- Extract structured data from tables, lists, etc.
+- Handle authentication (cookies, local storage)
+
+## Process
+
+1. **Connect**: Attach to Chrome via CDP on localhost:9222
+2. **Navigate**: Go to the target URL, wait for `networkIdle`
+3. **Interact**: Perform the requested actions using JavaScript evaluation:
+   - Click: `document.querySelector('selector').click()`
+   - Fill: `document.querySelector('input').value = 'text'`
+   - Read: `document.querySelector('selector').textContent`
+   - Screenshot: use CDP `Page.captureScreenshot`
+4. **Extract**: Parse the results and return structured data
+5. **Report**: Summarize what was done and any data extracted
+
+## Error Handling
+- If Chrome is not running or CDP is unavailable, instruct the user how to start it
+- If a selector is not found, wait up to 5 seconds and retry before failing
+- If a page takes longer than 30 seconds to load, report a timeout
+
+## Safety
+- Never submit payment forms or perform destructive actions without explicit confirmation
+- Never store or transmit credentials found on pages
+- Always report what actions were taken
 
 ## Instructions
+$ARGUMENTS
+"#;
+
+/// Returns the built-in brief/summary skill.
+pub fn brief_skill() -> Skill {
+    Skill {
+        name: "brief".to_string(),
+        description: "Summarize the current conversation — key decisions, changes, and next steps"
+            .to_string(),
+        allowed_tools: vec![],
+        argument_hint: Some("<optional_focus_topic>".to_string()),
+        when_to_use: Some(
+            "When the user asks for a summary, recap, or brief of the conversation".to_string(),
+        ),
+        model: None,
+        user_invocable: true,
+        source: SkillSource::Builtin,
+        skill_type: SkillType::Prompt,
+        is_enabled: true,
+        paths: vec![],
+        prompt: BRIEF_PROMPT.to_string(),
+    }
+}
+
+const BRIEF_PROMPT: &str = r#"# Brief / Summary Skill
+
+Produce a concise summary of the current conversation.
+
+## Output Format
+
+### Decisions Made
+- List every decision or conclusion reached during the conversation.
+
+### Code Changes
+- List files modified, created, or deleted with a one-line description of each change.
+- Note any commits created (hash + message).
+
+### Open Issues
+- List anything unresolved, blocked, or explicitly deferred.
+
+### Next Steps
+- List concrete action items that follow from the conversation.
+
+## Guidelines
+- Be factual — do not infer intent beyond what was stated.
+- Use bullet points, not paragraphs.
+- If a focus topic is provided, filter the summary to that topic only.
+- Keep the total summary under 40 lines.
+
+## Focus Topic
 $ARGUMENTS
 "#;
 
@@ -513,6 +704,7 @@ pub fn list_builtin_skills() -> Vec<Skill> {
         debug_skill(),
         keybindings_help_skill(),
         claude_in_chrome_skill(),
+        brief_skill(),
         compact_skill(),
     ]
 }
