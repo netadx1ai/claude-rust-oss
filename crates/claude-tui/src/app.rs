@@ -197,11 +197,10 @@ pub struct ModelPickerState {
 
 impl ModelPickerState {
     pub fn new(current: String) -> Self {
-        let models = vec![
-            "claude-sonnet-4-20250514".to_string(),
-            "claude-opus-4-20250514".to_string(),
-            "claude-haiku-3-20250630".to_string(),
-        ];
+        let models: Vec<String> = claude_config::models::known_models()
+            .into_iter()
+            .map(|m| m.id.0)
+            .collect();
         let selected = models
             .iter()
             .position(|m| m == &current)
@@ -835,6 +834,7 @@ impl App {
             SlashCommand::Model(Some(m)) => {
                 self.status.model = m.clone();
                 let _ = self.user_tx.send(UserMessage::Control(ControlCommand::ChangeModel(m.clone())));
+                let _ = claude_config::Settings::save_model_preference(&m);
                 self.status.set_flash(format!("Model changed to {m}"));
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
@@ -1791,7 +1791,12 @@ impl App {
                 }
                 Action::SelectConfirm if self.mode == AppMode::ModelPicker => {
                     if let Some(ref picker) = self.model_picker {
-                        self.status.model = picker.selected_model().to_string();
+                        let model = picker.selected_model().to_string();
+                        self.status.model = model.clone();
+                        let _ = self.user_tx.send(UserMessage::Control(ControlCommand::ChangeModel(model.clone())));
+                        // Persist model preference to user settings.
+                        let _ = claude_config::Settings::save_model_preference(&model);
+                        self.status.set_flash(format!("Model changed to {model}"));
                     }
                     self.model_picker = None;
                     self.mode = AppMode::Input;

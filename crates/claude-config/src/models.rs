@@ -261,7 +261,7 @@ pub fn lookup_model(id: &str) -> Option<ModelInfo> {
 
 /// Returns the default model for Claude Code conversations.
 pub fn default_model() -> ModelId {
-    ModelId::sonnet_4_6()
+    ModelId::sonnet_4_5()
 }
 
 /// Returns the default small/fast model.
