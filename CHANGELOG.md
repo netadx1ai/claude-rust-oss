@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.6] - 2026-03-18
+
+### Fixed
+- **claude-ui**: wired composer to call ag-ui backend via `run_session()` + full SSE event handler
+- **claude-ui**: added CORS layer to ag-ui server (`tower-http CorsLayer` with `allow_origin(Any)`)
+- **claude-ui**: mobile sidebar auto-collapses on viewports < 768px
+- **claude-ui**: fixed tailwind cdn config api (`tailwindcss.config` → `tailwind.config`)
+- **claude-ui**: removed manifest.json link (dx serve catch-all returns HTML for it)
+
 ## [0.12.5] - 2026-03-18
 
 ### Added
