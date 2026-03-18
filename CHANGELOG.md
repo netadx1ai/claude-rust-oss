@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.10] - 2026-03-19
+
+### Added
+- **tools**: rich js-parity tool descriptions for all 10+ tools (bash 50+ lines, agent 40+, read 15+, etc.)
+- **tools**: askuserquestion end-to-end wiring — oneshot channel, tui prompt, response routing
+- **core**: UserQuestionNeeded event variant for askuserquestion support
+- **core**: user_question_tx field in AgentLoop + ToolContext for blocking user input
+- **tui**: UserQuestionPrompt appmode with submit/cancel key handling
+- **tui**: [QUESTION] status bar indicator
+- **prompt**: askuserquestion references in system + coding sections
+- **prompt**: explore agent + simple search guidance in tool_usage_section
+
+### Fixed
+- model asking too many confirmations vs js claude code (root cause: skeletal tool prompts)
+- askuserquestion tool returning dead json instead of blocking for actual user input
+
 ## [0.12.9] - 2026-03-19
 
 ### Added
