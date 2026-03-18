@@ -106,14 +106,12 @@ pub async fn run_session(
                     let line_end = consumed + pos;
                     let line = buffer[consumed..line_end].trim();
 
-                    if !line.is_empty() && !line.starts_with(':') {
-                        if let Some(data) = line.strip_prefix("data: ") {
-                            if data == "[DONE]" {
-                                return Ok(());
-                            }
-                            if let Ok(event) = serde_json::from_str::<RunEvent>(data) {
-                                event_cb(event);
-                            }
+                    if !line.is_empty() && !line.starts_with(':') && let Some(data) = line.strip_prefix("data: ") {
+                        if data == "[DONE]" {
+                            return Ok(());
+                        }
+                        if let Ok(event) = serde_json::from_str::<RunEvent>(data) {
+                            event_cb(event);
                         }
                     }
                     consumed = line_end + 1;

@@ -103,13 +103,11 @@ impl AgUiConfig {
         };
 
         if let Ok(v) = std::env::var("CC_AG_UI_HOST") { cfg.host = v; }
-        if let Ok(v) = std::env::var("CC_AG_UI_PORT") {
-            if let Ok(p) = v.parse::<u16>() { cfg.port = p; }
-        }
+        if let Ok(v) = std::env::var("CC_AG_UI_PORT")
+            && let Ok(p) = v.parse::<u16>() { cfg.port = p; }
         if let Ok(v) = std::env::var("CC_AG_UI_AUTH_TOKEN") { cfg.auth_token = Some(v); }
-        if let Ok(v) = std::env::var("CC_AG_UI_MAX_SESSIONS") {
-            if let Ok(n) = v.parse::<usize>() { cfg.max_sessions = n; }
-        }
+        if let Ok(v) = std::env::var("CC_AG_UI_MAX_SESSIONS")
+            && let Ok(n) = v.parse::<usize>() { cfg.max_sessions = n; }
         if let Ok(v) = std::env::var("CC_AG_UI_MODEL") { cfg.model = Some(v); }
 
         cfg

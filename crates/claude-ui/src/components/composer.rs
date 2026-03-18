@@ -400,11 +400,11 @@ pub fn handle_run_event(mut state: AppState, event: RunEvent) {
                 "thinking_delta" => {
                     if let Some(delta) = value.get("delta").and_then(|v| v.as_str()) {
                         let mut msgs = state.messages.write();
-                        if let Some(msg) = msgs.last_mut() {
-                            if msg.role == MessageRole::Assistant {
-                                let thinking = msg.thinking.get_or_insert_with(String::new);
-                                thinking.push_str(delta);
-                            }
+                        if let Some(msg) = msgs.last_mut()
+                            && msg.role == MessageRole::Assistant
+                        {
+                            let thinking = msg.thinking.get_or_insert_with(String::new);
+                            thinking.push_str(delta);
                         }
                     }
                 }
