@@ -23,34 +23,48 @@ impl ModelId {
 
     // ── Well-known model constructors ──────────────────────
 
-    /// Claude Opus 4.6 (1M context).
+    // ── Latest generation ────────────────────────────────
+
+    /// Claude Opus 4.6 (latest, 1M context).
     pub fn opus_4_6() -> Self {
-        Self::new("claude-opus-4-6-20250415")
+        Self::new("claude-opus-4-6")
     }
 
     /// Claude Sonnet 4.6 (latest).
     pub fn sonnet_4_6() -> Self {
-        Self::new("claude-sonnet-4-20250514")
+        Self::new("claude-sonnet-4-6")
     }
 
     /// Claude Haiku 4.5.
     pub fn haiku_4_5() -> Self {
-        Self::new("claude-haiku-4-5-20250301")
+        Self::new("claude-haiku-4-5-20251001")
     }
 
-    /// Claude Sonnet 4.5 (previous generation).
+    // ── Legacy generation ────────────────────────────────
+
+    /// Claude Sonnet 4.5.
     pub fn sonnet_4_5() -> Self {
-        Self::new("claude-sonnet-4-5-20250220")
+        Self::new("claude-sonnet-4-5-20250929")
     }
 
-    /// Claude Opus 4 (previous generation).
-    pub fn opus_4() -> Self {
-        Self::new("claude-opus-4-20250115")
+    /// Claude Opus 4.5.
+    pub fn opus_4_5() -> Self {
+        Self::new("claude-opus-4-5-20251101")
+    }
+
+    /// Claude Opus 4.1.
+    pub fn opus_4_1() -> Self {
+        Self::new("claude-opus-4-1-20250805")
     }
 
     /// Claude Sonnet 4.
     pub fn sonnet_4() -> Self {
         Self::new("claude-sonnet-4-20250514")
+    }
+
+    /// Claude Opus 4.
+    pub fn opus_4() -> Self {
+        Self::new("claude-opus-4-20250514")
     }
 }
 
@@ -131,34 +145,72 @@ impl ModelInfo {
     }
 }
 
-/// Returns metadata for all known models.
+/// Returns metadata for all known models (latest first, then legacy).
 pub fn known_models() -> Vec<ModelInfo> {
     vec![
+        // ── Latest generation ────────────────────────────────
         ModelInfo {
             id: ModelId::opus_4_6(),
             display_name: "Claude Opus 4.6".into(),
             context_window: 1_000_000,
             default_max_output: 16_000,
-            absolute_max_output: 32_000,
+            absolute_max_output: 128_000,
             knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 5, 1).unwrap(),
             supports_thinking: true,
             supports_tools: true,
             supports_vision: true,
             supports_caching: true,
             pricing: Pricing {
-                input_per_mtok: 15.0,
-                output_per_mtok: 75.0,
-                cache_read_per_mtok: 1.5,
-                cache_write_per_mtok: 18.75,
+                input_per_mtok: 5.0,
+                output_per_mtok: 25.0,
+                cache_read_per_mtok: 0.5,
+                cache_write_per_mtok: 6.25,
             },
         },
         ModelInfo {
             id: ModelId::sonnet_4_6(),
             display_name: "Claude Sonnet 4.6".into(),
+            context_window: 1_000_000,
+            default_max_output: 16_000,
+            absolute_max_output: 64_000,
+            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 8, 1).unwrap(),
+            supports_thinking: true,
+            supports_tools: true,
+            supports_vision: true,
+            supports_caching: true,
+            pricing: Pricing {
+                input_per_mtok: 3.0,
+                output_per_mtok: 15.0,
+                cache_read_per_mtok: 0.3,
+                cache_write_per_mtok: 3.75,
+            },
+        },
+        ModelInfo {
+            id: ModelId::haiku_4_5(),
+            display_name: "Claude Haiku 4.5".into(),
+            context_window: 200_000,
+            default_max_output: 8_192,
+            absolute_max_output: 64_000,
+            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 2, 1).unwrap(),
+            supports_thinking: true,
+            supports_tools: true,
+            supports_vision: true,
+            supports_caching: true,
+            pricing: Pricing {
+                input_per_mtok: 1.0,
+                output_per_mtok: 5.0,
+                cache_read_per_mtok: 0.1,
+                cache_write_per_mtok: 1.25,
+            },
+        },
+        // ── Legacy generation ────────────────────────────────
+        ModelInfo {
+            id: ModelId::sonnet_4_5(),
+            display_name: "Claude Sonnet 4.5".into(),
             context_window: 200_000,
             default_max_output: 16_000,
             absolute_max_output: 64_000,
-            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 5, 1).unwrap(),
+            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
             supports_thinking: true,
             supports_tools: true,
             supports_vision: true,
@@ -176,43 +228,7 @@ pub fn known_models() -> Vec<ModelInfo> {
             context_window: 200_000,
             default_max_output: 16_000,
             absolute_max_output: 64_000,
-            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 3, 1).unwrap(),
-            supports_thinking: true,
-            supports_tools: true,
-            supports_vision: true,
-            supports_caching: true,
-            pricing: Pricing {
-                input_per_mtok: 3.0,
-                output_per_mtok: 15.0,
-                cache_read_per_mtok: 0.3,
-                cache_write_per_mtok: 3.75,
-            },
-        },
-        ModelInfo {
-            id: ModelId::haiku_4_5(),
-            display_name: "Claude Haiku 4.5".into(),
-            context_window: 200_000,
-            default_max_output: 8_192,
-            absolute_max_output: 16_384,
-            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 3, 1).unwrap(),
-            supports_thinking: false,
-            supports_tools: true,
-            supports_vision: true,
-            supports_caching: true,
-            pricing: Pricing {
-                input_per_mtok: 0.80,
-                output_per_mtok: 4.0,
-                cache_read_per_mtok: 0.08,
-                cache_write_per_mtok: 1.0,
-            },
-        },
-        ModelInfo {
-            id: ModelId::sonnet_4_5(),
-            display_name: "Claude Sonnet 4.5".into(),
-            context_window: 200_000,
-            default_max_output: 16_000,
-            absolute_max_output: 64_000,
-            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 3, 1).unwrap(),
+            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
             supports_thinking: true,
             supports_tools: true,
             supports_vision: true,
@@ -230,7 +246,7 @@ pub fn known_models() -> Vec<ModelInfo> {
             context_window: 200_000,
             default_max_output: 16_000,
             absolute_max_output: 32_000,
-            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 3, 1).unwrap(),
+            knowledge_cutoff: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
             supports_thinking: true,
             supports_tools: true,
             supports_vision: true,
@@ -281,26 +297,40 @@ mod tests {
 
     #[test]
     fn known_models_not_empty() {
-        assert!(!known_models().is_empty());
+        let models = known_models();
+        assert!(models.len() >= 6);
     }
 
     #[test]
     fn lookup_exact() {
-        let m = lookup_model("claude-opus-4-6-20250415");
+        let m = lookup_model("claude-opus-4-6");
         assert!(m.is_some());
         assert_eq!(m.unwrap().display_name, "Claude Opus 4.6");
     }
 
     #[test]
     fn lookup_partial() {
-        let m = lookup_model("opus-4-6");
+        let m = lookup_model("sonnet-4-5");
         assert!(m.is_some());
     }
 
     #[test]
+    fn lookup_legacy_opus() {
+        let m = lookup_model("claude-opus-4-20250514");
+        assert!(m.is_some());
+        assert_eq!(m.unwrap().display_name, "Claude Opus 4");
+    }
+
+    #[test]
     fn cost_calculation() {
-        let m = lookup_model("opus-4-6").unwrap();
+        let m = lookup_model("claude-opus-4-6").unwrap();
         let cost = m.calculate_cost(1_000_000, 1_000_000, 0, 0);
-        assert!((cost - 90.0).abs() < 0.01); // $15 input + $75 output
+        assert!((cost - 30.0).abs() < 0.01); // $5 input + $25 output
+    }
+
+    #[test]
+    fn default_model_is_sonnet_4_5() {
+        let m = default_model();
+        assert_eq!(m.as_str(), "claude-sonnet-4-5-20250929");
     }
 }
