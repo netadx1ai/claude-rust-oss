@@ -38,3 +38,17 @@ When stuck on undocumented API behavior, studying CLIProxyAPI's Go implementatio
 - Unpacking Claude Code's bundled JS revealed the exact OAuth flow, URLs, scopes, and client ID
 - CLIProxyAPI's `checkSystemInstructions()` was the breakthrough discovery
 - The final solution is clean: no proxy dependency, direct API calls with correct headers
+
+## Follow-up Fix (2026-03-19): Auth Resolution Order & Default Model
+
+### 7. Auth resolution order matters
+CLIProxyAPI auth files (`~/.cli-proxy-api/claude-*.json`) can contain stale/expired tokens. When these are checked before the Claude Code keychain, they shadow valid credentials and cause 401 errors. **Fix**: moved keychain OAuth (step 4) before CLIProxyAPI files (step 5).
+
+### 8. Default model IDs must be real
+`claude-sonnet-4-5-20250929` was a fabricated model ID that doesn't exist in the API. The API returns `400 unknown provider` for invalid model IDs. **Fix**: default to `claude-sonnet-4-6`.
+
+### 9. Clap `env` attribute treats empty strings as values
+`#[arg(env = "CC_MODEL")]` in clap will parse `CC_MODEL=""` as `Some("")`, not `None`. This bypasses the `get_non_empty` filtering in `EnvVars`. **Fix**: removed `env` from clap, use `EnvVars::model_override()` explicitly in `resolve_model()`.
+
+### 10. Shell env vars survive `unset` in subshells
+Setting `CC_MODEL=` only clears the var for the current command prefix. Parent process env vars persist in Claude Code's Bash tool. The real fix is removing them from `~/.zshrc` and `~/.bash_profile`, then starting a new shell.

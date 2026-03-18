@@ -779,11 +779,21 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
 
 /// Resolve the model to use from CLI flags, settings, and defaults.
 fn resolve_model(cli: &Cli, settings: &claude_config::Settings) -> ModelId {
+    // CLI flag (--model / -m) takes highest priority.
     if let Some(ref m) = cli.model {
-        return ModelId::new(m.clone());
+        if !m.is_empty() {
+            return ModelId::new(m.clone());
+        }
     }
+    // CC_MODEL / ANTHROPIC_MODEL env var (uses get_non_empty, filters empty strings).
+    if let Some(m) = claude_config::env::EnvVars::model_override() {
+        return ModelId::new(m);
+    }
+    // Settings file.
     if let Some(ref m) = settings.model {
-        return ModelId::new(m.clone());
+        if !m.is_empty() {
+            return ModelId::new(m.clone());
+        }
     }
     default_model()
 }

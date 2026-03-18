@@ -277,7 +277,7 @@ pub fn lookup_model(id: &str) -> Option<ModelInfo> {
 
 /// Returns the default model for Claude Code conversations.
 pub fn default_model() -> ModelId {
-    ModelId::sonnet_4_5()
+    ModelId::sonnet_4_6()
 }
 
 /// Returns the default small/fast model.
@@ -329,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn default_model_is_sonnet_4_5() {
+    fn default_model_is_sonnet_4_6() {
         let m = default_model();
-        assert_eq!(m.as_str(), "claude-sonnet-4-5-20250929");
+        assert_eq!(m.as_str(), "claude-sonnet-4-6");
     }
 }

@@ -102,7 +102,13 @@ pub async fn resolve_auth() -> Result<AuthCredential> {
         return Ok(cred);
     }
 
-    // 4. CLIProxyAPI auth files — use OAuth token directly.
+    // 4. macOS Keychain: Claude Code's OAuth token (most reliable source).
+    if let Some(cred) = read_keychain_claude_code_credentials()? {
+        debug!("resolved auth via Claude Code keychain OAuth token");
+        return Ok(cred);
+    }
+
+    // 5. CLIProxyAPI auth files — fallback OAuth token.
     if let Some(token) = read_cliproxy_claude_auth()? {
         debug!("resolved auth via CLIProxyAPI Claude auth file (OAuth Bearer)");
         return Ok(AuthCredential {
@@ -110,12 +116,6 @@ pub async fn resolve_auth() -> Result<AuthCredential> {
             token,
             expires_at: None,
         });
-    }
-
-    // 5. macOS Keychain: Claude Code's OAuth token.
-    if let Some(cred) = read_keychain_claude_code_credentials()? {
-        debug!("resolved auth via Claude Code keychain OAuth token");
-        return Ok(cred);
     }
 
     bail!(

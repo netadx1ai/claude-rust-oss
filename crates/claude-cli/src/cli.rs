@@ -188,7 +188,7 @@ pub struct Cli {
     pub prompt: Option<String>,
 
     /// Model to use for the conversation.
-    #[arg(short = 'm', long = "model", env = "CC_MODEL")]
+    #[arg(short = 'm', long = "model")]
     pub model: Option<String>,
 
     /// Run in non-interactive (print) mode: send a single prompt and print the
