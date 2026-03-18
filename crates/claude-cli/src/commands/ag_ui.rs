@@ -33,7 +33,7 @@ pub async fn run(
         config.host = h;
     }
 
-    let server = Arc::new(AgUiServer::new(config));
+    let server = Arc::new(AgUiServer::new(config).await?);
     let bound_addr = server.start().await?;
 
     eprintln!("AG-UI server listening on http://{}", bound_addr);
