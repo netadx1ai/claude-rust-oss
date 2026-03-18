@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.5] - 2026-03-18
+
+### Added
+- **`/brief` skill**: summarize conversation — key decisions, code changes, open issues, next steps
+- **aliases**: `/summary` and `/recap` → `/brief`
+
+### Enhanced
+- **`/commit` prompt**: full git safety protocol, parallel context gathering, HEREDOC messages, Co-Authored-By, pre-commit hook recovery
+- **`/loop` prompt**: interval parsing (5m/10s/1h), iteration tracking, stop conditions, cumulative summary
+- **`/batch` prompt**: worktree isolation via Agent tool, parallel execution, per-task status table
+- **`/claude-in-chrome` prompt**: CDP connection, selector interaction, screenshot, JS execution, safety rules
+- **`/insights` prompt**: 5 analysis categories (tokens/cost, tools, skills, sessions, project), structured output
+
+### Fixed
+- **TUI mouse**: mouse capture OFF by default — native text selection works; Ctrl+Alt+C toggles scroll mode
+
 ## [0.12.4] - 2026-03-18
 
 ### Changed

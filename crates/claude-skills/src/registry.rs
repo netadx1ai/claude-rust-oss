@@ -263,6 +263,7 @@ pub fn register_builtin_skills() -> SkillRegistry {
     registry.register(builtin::debug_skill());
     registry.register(builtin::keybindings_help_skill());
     registry.register(builtin::claude_in_chrome_skill());
+    registry.register(builtin::brief_skill());
     registry.register(builtin::compact_skill());
 
     // Register common aliases
@@ -276,6 +277,8 @@ pub fn register_builtin_skills() -> SkillRegistry {
     registry.register_alias("stats", "insights");
     registry.register_alias("chrome", "claude-in-chrome");
     registry.register_alias("browser", "claude-in-chrome");
+    registry.register_alias("summary", "brief");
+    registry.register_alias("recap", "brief");
 
     registry
 }
