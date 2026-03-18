@@ -3,6 +3,9 @@
 //! Splits the terminal area into five regions: header, output, separator,
 //! status bar, and input area. The input area dynamically resizes based on
 //! content (min 3 lines, max 40% of terminal height).
+//!
+//! Responsive: on wide terminals (>120 cols), output content is centered with
+//! max-width constraint for readability.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
@@ -11,7 +14,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 pub struct AppLayout {
     /// Top line showing the Claude header / model info.
     pub header: Rect,
-    /// Scrollable output / chat area.
+    /// Scrollable output / chat area (may be narrower than terminal on wide screens).
     pub output: Rect,
     /// Single-line separator between output and input.
     pub separator: Rect,
@@ -28,10 +31,14 @@ const MIN_INPUT_HEIGHT: u16 = 3;
 const MAX_INPUT_FRACTION_NUM: u16 = 2;
 const MAX_INPUT_FRACTION_DEN: u16 = 5;
 
+/// Maximum content width for readability on wide terminals.
+const MAX_CONTENT_WIDTH: u16 = 120;
+
 /// Compute the layout for the given terminal area.
 ///
 /// The input area grows when the user types multi-line text but never exceeds
-/// 40% of the terminal height.
+/// 40% of the terminal height. On wide terminals (>120 cols), the output area
+/// is constrained to MAX_CONTENT_WIDTH and centered.
 pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
     let max_input = (area.height * MAX_INPUT_FRACTION_NUM / MAX_INPUT_FRACTION_DEN)
         .max(MIN_INPUT_HEIGHT);
@@ -48,9 +55,22 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
         ])
         .split(area);
 
+    // On wide terminals, center the output area with max-width.
+    let output = if chunks[1].width > MAX_CONTENT_WIDTH {
+        let padding = (chunks[1].width - MAX_CONTENT_WIDTH) / 2;
+        Rect::new(
+            chunks[1].x + padding,
+            chunks[1].y,
+            MAX_CONTENT_WIDTH,
+            chunks[1].height,
+        )
+    } else {
+        chunks[1]
+    };
+
     AppLayout {
         header: chunks[0],
-        output: chunks[1],
+        output,
         separator: chunks[2],
         status: chunks[3],
         input: chunks[4],
@@ -88,3 +108,4 @@ impl<'a> HeaderInfo<'a> {
         (left_str, center_str, right_str)
     }
 }
+

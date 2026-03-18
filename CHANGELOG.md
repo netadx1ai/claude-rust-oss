@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.8] - 2026-03-19
+
+### Added
+- **tui**: animation module — shimmer, cursor blink, overlay transitions (animation.rs)
+- **tui**: tool-specific unicode icons — ⚡📄✏️📝🔍🤖 matching js version
+- **tui**: responsive layout — max-width 120 cols on wide terminals
+
+### Changed
+- **tui**: all 7 theme palettes rewritten with js-exact rgb values (80+ color tokens)
+- **tui**: tick rate 80ms → 33ms (~30 fps) with dirty flag optimization
+- **tui**: all borders now use rounded style (╭╮╰╯)
+- **tui**: dark/light ansi themes now have separate 16-color constructors
+
+### Fixed
+- **tui**: flash message expiry now sets dirty flag (was persisting visually past 3s timeout)
+
 ## [0.12.7] - 2026-03-19
 
 ### Changed

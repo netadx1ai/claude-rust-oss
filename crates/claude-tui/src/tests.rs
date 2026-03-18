@@ -289,13 +289,13 @@ mod theme_tests {
     #[test]
     fn dark_theme_colors_has_white_fg() {
         let colors = Theme::Dark.colors();
-        assert_eq!(colors.fg, Color::White);
+        assert_eq!(colors.fg, Color::Rgb(255, 255, 255));
     }
 
     #[test]
     fn light_theme_colors_has_black_fg() {
         let colors = Theme::Light.colors();
-        assert_eq!(colors.fg, Color::Black);
+        assert_eq!(colors.fg, Color::Rgb(0, 0, 0));
     }
 
     #[test]
@@ -323,24 +323,23 @@ mod theme_tests {
     #[test]
     fn light_daltonized_theme_resolves() {
         let colors = Theme::LightDaltonized.colors();
-        assert_eq!(colors.fg, Color::Black);
+        assert_eq!(colors.fg, Color::Rgb(0, 0, 0)); // JS-exact RGB
     }
 
     #[test]
-    fn dark_ansi_resolves_same_as_dark() {
-        let dark = Theme::Dark.colors();
+    fn dark_ansi_uses_16_color_palette() {
         let dark_ansi = Theme::DarkAnsi.colors();
-        // DarkAnsi uses the same palette as Dark
-        assert_eq!(dark.fg, dark_ansi.fg);
-        assert_eq!(dark.accent, dark_ansi.accent);
+        // DarkAnsi now has its own 16-color ANSI palette
+        assert_eq!(dark_ansi.fg, Color::White);
+        assert_eq!(dark_ansi.claude, Color::LightRed);
     }
 
     #[test]
-    fn light_ansi_resolves_same_as_light() {
-        let light = Theme::Light.colors();
+    fn light_ansi_uses_16_color_palette() {
         let light_ansi = Theme::LightAnsi.colors();
-        assert_eq!(light.fg, light_ansi.fg);
-        assert_eq!(light.accent, light_ansi.accent);
+        // LightAnsi now has its own 16-color ANSI palette
+        assert_eq!(light_ansi.fg, Color::Black);
+        assert_eq!(light_ansi.claude, Color::LightRed);
     }
 
     #[test]
@@ -363,22 +362,22 @@ mod theme_tests {
     }
 
     #[test]
-    fn dark_theme_error_is_red() {
+    fn dark_theme_error_is_salmon_red() {
         let colors = Theme::Dark.colors();
-        assert_eq!(colors.error, Color::Red);
+        assert_eq!(colors.error, Color::Rgb(255, 107, 128)); // JS exact
     }
 
     #[test]
     fn dark_theme_success_is_green() {
         let colors = Theme::Dark.colors();
-        assert_eq!(colors.success, Color::Green);
+        assert_eq!(colors.success, Color::Rgb(78, 186, 101)); // JS exact
     }
 
     #[test]
     fn theme_colors_is_clone() {
         let colors = Theme::Dark.colors();
         let cloned = colors.clone();
-        assert_eq!(cloned.fg, Color::White);
+        assert_eq!(cloned.fg, Color::Rgb(255, 255, 255)); // JS-exact RGB white
     }
 
     #[test]

@@ -76,8 +76,8 @@ pub enum UiEvent {
     Agent(AgentEvent),
 }
 
-/// Tick rate for the UI refresh timer.
-const TICK_RATE: Duration = Duration::from_millis(80);
+/// Tick rate for the UI refresh timer (~30 FPS, matching JS version).
+const TICK_RATE: Duration = Duration::from_millis(33);
 
 /// Spawns a background task that reads crossterm events and sends them as
 /// [`UiEvent`] values, interleaved with tick events.

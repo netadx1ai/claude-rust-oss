@@ -9,7 +9,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
 use crate::theme::ThemeColors;
@@ -173,6 +173,7 @@ impl Widget for PermissionWidget<'_> {
 
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.colors.permission_border))
             .title(" Permission Required ")
             .title_alignment(Alignment::Center);
