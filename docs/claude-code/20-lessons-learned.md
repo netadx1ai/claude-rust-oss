@@ -29,6 +29,39 @@
 - Multiple agents adding overlapping fields (e.g. `token_saver`, `mcp_manager`) to the same struct caused minor collision — one agent fixed the other's work
 - Solution: pre-allocate struct fields before launching agents, or assign one "struct owner" per struct
 
+---
+
+## Sprint v0.12.0: AG-UI Protocol + Dioxus Frontend (2026-03-18)
+
+### What worked well
+
+#### WASM/native type boundary
+- Creating a separate `crates/claude-ui/src/types.rs` that mirrors `ag_ui_types.rs` is the correct pattern for sharing types between a native crate (claude-core with axum/TLS) and a WASM crate (claude-ui)
+- Never import native-only crates into WASM targets — axum, tokio full, TLS crates all fail to compile for `wasm32-unknown-unknown`
+
+#### Dioxus 0.6 signal patterns
+- `Signal<T>` requires `T: Clone + PartialEq` for component props — always add `#[derive(Clone, PartialEq)]` to state structs passed as props
+- Closures that mutate state must be declared `let mut closure = move || {}` — cannot call immutable closures in event handlers
+
+#### uuid + chrono WASM
+- `uuid` requires `features = ["v4", "js"]` for WASM randomness via `getrandom`
+- `chrono` requires `features = ["wasmbind"]` for WASM time via `js-sys`
+- `getrandom` requires `features = ["js"]` explicitly as a transitive dep
+
+### What to improve
+
+#### Rust 2024 edition unsafe env var mutation
+- `std::env::set_var` and `std::env::remove_var` are `unsafe` in Rust edition 2024 — all test code using them must wrap in `unsafe {}` blocks
+- This is a footgun when copying tests from older Rust code — check edition in `Cargo.toml` before writing env mutation tests
+
+#### Agent worktree file drift
+- Agent C (Dioxus) wrote files to its own worktree branch, not the main repo — discovered only when reviewing "remaining tasks"
+- Fix: always check `git status` after collecting agent results; manually `cp` files from agent worktrees that weren't auto-applied
+
+#### SSE + axum streaming
+- Use `tokio::sync::mpsc::unbounded_channel` for the SSE sender/receiver pair — bounded channels risk deadlock if the consumer is slow
+- `axum::response::sse::Sse::new()` takes a `Stream` — wrap with `tokio_stream::wrappers::UnboundedReceiverStream`
+
 ### Build verification per agent
 - Each agent ran `cargo build` in its worktree, but those builds may not reflect changes from other agents
 - Final `cargo build` in master is the real gate — always run it after merging all worktrees

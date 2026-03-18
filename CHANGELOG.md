@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.12.0] - 2026-03-18
+
+### Added
+- **ag_ui_types.rs**: AG-UI protocol type system — `RunEvent` enum (14 variants: `RunStarted`, `RunFinished`, `RunError`, `TextMessageStart`, `TextMessageContent`, `TextMessageEnd`, `ToolCallStart`, `ToolCallArgs`, `ToolCallEnd`, `StepStarted`, `StepFinished`, `StateSnapshot`, `StateDelta`, `MessagesSnapshot`), `MessageRole`, `RunRequest`, `AgUiMessage`, `InputRequest`, `PermRequest`, `SessionInfo`, `InfoResponse`, `Capabilities`. All events use `#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]`.
+- **ag_ui.rs**: `AgUiServer` — full axum AG-UI protocol server with SSE streaming:
+  - `GET /ag-ui/info` — public capabilities/info endpoint
+  - `GET /ag-ui/sessions` — list active sessions
+  - `POST /ag-ui/run` — SSE streaming run with `RUN_STARTED` → `TEXT_MESSAGE_*` → `RUN_FINISHED` events
+  - `POST /ag-ui/session/:id/input` — send user input to active session
+  - `POST /ag-ui/session/:id/perm` — approve/deny permission requests
+  - `AgUiConfig::load()` reads `~/.claude/ag_ui.toml` with env-var overrides (`CC_AG_UI_PORT`, `CC_AG_UI_HOST`, `CC_AG_UI_AUTH_TOKEN`, `CC_AG_UI_MAX_SESSIONS`, `CC_AG_UI_MODEL`)
+- **commands/ag_ui.rs**: `clauderust ag-ui [--port PORT] [--host ADDR] [--config PATH]` subcommand
+- **tests/ag_ui_integration.rs**: 14 integration tests — info, sessions list, auth 401/200, public info, invalid JSON, content-type, unknown session 404, SSE RUN_STARTED/RUN_FINISHED, session persistence
+- **crates/claude-ui**: Dioxus 0.6 WASM frontend crate — multi-instance hub for managing remote clauderust instances over AG-UI:
+  - `Sidebar` component: instance picker + add/remove instances
+  - `SessionList`: list sessions for selected instance
+  - `Thread` + `Message`: streaming chat with markdown-like rendering
+  - `ToolCallBlock`: collapsible tool call panels (name, input, output)
+  - `Composer`: textarea + send button (Enter to send, Shift+Enter newline)
+  - `PermissionModal`: approve/deny tool permission requests
+  - `StatusBar`: run state indicator
+  - `AppState`: reactive `Signal<T>` state (instances, sessions, messages, pending permission, run state)
+  - `gloo-net` for AG-UI SSE streaming; `gloo-storage` for `localStorage` instance config persistence
+  - PWA manifest (`manifest.json`) for mobile home-screen installability
+- **env.rs**: `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` and `CLAUDE_*` env var aliases — priority: `CC_*` → `ANTHROPIC_*` → `CLAUDE_*` (matches JS Claude Code behavior; users with existing SDK env setups work without reconfiguration)
+
+### Tests
+- 14 AG-UI integration tests (all passing)
+- 3 new unit tests for env var alias priority (`api_key_alias_priority`, `base_url_alias_priority`, `model_alias_priority`)
+
+### Changed
+- `claude-core/Cargo.toml`: added `ag_ui` module to `lib.rs`
+- `Cargo.toml` workspace: added `claude-ui` WASM crate member
+- `claude-config/src/env.rs`: extended `api_key()`, `api_base_url()`, `model_override()` with fallback alias chains
+
 ## [0.11.0] - 2026-03-18
 
 ### Added
