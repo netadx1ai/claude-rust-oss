@@ -20,6 +20,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
 use chrono::Utc;
+use tower_http::cors::{Any, CorsLayer};
 use dashmap::DashMap;
 use serde::Deserialize;
 use tokio::sync::{mpsc, Mutex};
@@ -207,12 +208,18 @@ impl AgUiServer {
         let addr = listener.local_addr()?;
         *state.bound_addr.lock().await = Some(addr);
 
+        let cors = CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any);
+
         let app = Router::new()
             .route("/ag-ui/info", get(info_handler))
             .route("/ag-ui/sessions", get(sessions_handler))
             .route("/ag-ui/run", post(run_handler))
             .route("/ag-ui/session/:id/input", post(input_handler))
             .route("/ag-ui/session/:id/perm", post(perm_handler))
+            .layer(cors)
             .with_state(state);
 
         tokio::spawn(async move {

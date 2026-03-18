@@ -12,6 +12,21 @@ pub fn App() -> Element {
     use_effect(move || {
         let instances = load_instances();
         state.instances.set(instances);
+
+        // Collapse sidebar on mobile by default
+        #[cfg(target_arch = "wasm32")]
+        {
+            let window = web_sys::window();
+            if let Some(w) = window {
+                if let Ok(width) = w.inner_width() {
+                    if let Some(w_val) = width.as_f64() {
+                        if w_val < 768.0 {
+                            state.sidebar_collapsed.set(true);
+                        }
+                    }
+                }
+            }
+        }
     });
 
     let active_idx = *state.active_instance_idx.read();
