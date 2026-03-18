@@ -74,3 +74,35 @@ pub async fn send_perm(
     post_json(&url, token, body_str).await?;
     Ok(())
 }
+
+pub async fn abort_session(
+    base_url: &str,
+    token: &Option<String>,
+    thread_id: &str,
+) -> Result<()> {
+    let url = format!("{}/ag-ui/session/{}/abort", base_url, thread_id);
+    let mut req = gloo_net::http::Request::post(&url);
+    if let Some(t) = token {
+        req = req.header("Authorization", &format!("Bearer {}", t));
+    }
+    req.send()
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    Ok(())
+}
+
+pub async fn delete_session(
+    base_url: &str,
+    token: &Option<String>,
+    thread_id: &str,
+) -> Result<()> {
+    let url = format!("{}/ag-ui/session/{}", base_url, thread_id);
+    let mut req = gloo_net::http::Request::delete(&url);
+    if let Some(t) = token {
+        req = req.header("Authorization", &format!("Bearer {}", t));
+    }
+    req.send()
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    Ok(())
+}

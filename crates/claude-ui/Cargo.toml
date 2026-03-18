@@ -14,7 +14,9 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "Window", "Storage", "Headers", "Request", "RequestInit",
     "Response", "ReadableStream", "ReadableStreamDefaultReader",
-    "EventTarget",
+    "EventTarget", "HtmlElement", "Document", "Element",
+    "ScrollBehavior", "ScrollIntoViewOptions", "KeyboardEvent",
+    "Clipboard", "Navigator",
 ] }
 js-sys = "0.3"
 serde = { workspace = true }
@@ -26,3 +28,5 @@ uuid = { version = "1", features = ["v4", "js"] }
 chrono = { version = "0.4", features = ["serde", "wasmbind"] }
 anyhow = { workspace = true }
 getrandom = { version = "0.2", features = ["js"] }
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+gloo-timers = { version = "0.3", features = ["futures"] }

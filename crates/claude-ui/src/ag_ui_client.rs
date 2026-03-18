@@ -44,16 +44,16 @@ pub async fn run_session(
     };
     let body_str = serde_json::to_string(&body)?;
 
-    let mut opts = web_sys::RequestInit::new();
-    opts.method("POST");
-    opts.body(Some(&wasm_bindgen::JsValue::from_str(&body_str)));
+    let opts = web_sys::RequestInit::new();
+    opts.set_method("POST");
+    opts.set_body(&wasm_bindgen::JsValue::from_str(&body_str));
 
     let headers = web_sys::Headers::new().map_js_err()?;
     headers.set("Content-Type", "application/json").map_js_err()?;
     if let Some(ref t) = token {
         headers.set("Authorization", &format!("Bearer {}", t)).map_js_err()?;
     }
-    opts.headers(&headers);
+    opts.set_headers(&headers);
 
     let window = web_sys::window().ok_or_else(|| anyhow::anyhow!("no window"))?;
     let request = web_sys::Request::new_with_str_and_init(&url, &opts).map_js_err()?;

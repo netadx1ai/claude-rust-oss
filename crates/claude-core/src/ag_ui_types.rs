@@ -18,7 +18,13 @@ pub enum RunEvent {
         parent_message_id: String,
     },
     ToolCallChunk { tool_call_id: String, delta: String },
-    ToolCallEnd   { tool_call_id: String },
+    ToolCallEnd {
+        tool_call_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        is_error: Option<bool>,
+    },
     StepStarted   { step_name: String },
     StepFinished  { step_name: String },
     StateSnapshot { snapshot: Value },

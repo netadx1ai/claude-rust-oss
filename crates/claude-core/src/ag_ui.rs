@@ -7,6 +7,8 @@
 //! - `POST /ag-ui/run`                  — start/continue a run, returns SSE stream
 //! - `POST /ag-ui/session/:id/input`    — send text input to a running session
 //! - `POST /ag-ui/session/:id/perm`     — approve/deny a tool permission request
+//! - `POST /ag-ui/session/:id/abort`    — abort a running session
+//! - `DELETE /ag-ui/session/:id`        — delete a session
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -18,7 +20,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use chrono::Utc;
 use tower_http::cors::{Any, CorsLayer};
@@ -352,6 +354,8 @@ impl AgUiServer {
             .route("/ag-ui/run", post(run_handler))
             .route("/ag-ui/session/:id/input", post(input_handler))
             .route("/ag-ui/session/:id/perm", post(perm_handler))
+            .route("/ag-ui/session/:id/abort", post(abort_handler))
+            .route("/ag-ui/session/:id", delete(delete_handler))
             .layer(cors)
             .with_state(state);
 
@@ -475,6 +479,7 @@ async fn run_handler(
     let run_id_clone = run_id.clone();
     let sse_tx_clone = sse_tx.clone();
     let session_arc_clone = session_arc.clone();
+    let model_clone = model.clone();
 
     tokio::spawn(async move {
         // Emit RunStarted.
@@ -488,7 +493,7 @@ async fn run_handler(
             &state_clone,
             &session_arc_clone,
             &user_text,
-            &model,
+            &model_clone,
             &thread_id_clone,
             &run_id_clone,
             &sse_tx_clone,
@@ -568,6 +573,36 @@ async fn perm_handler(
     }
 }
 
+/// POST /ag-ui/session/:id/abort — abort a running session.
+async fn abort_handler(
+    State(state): State<Arc<AgUiState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    if !check_auth(&state, &headers) { return auth_error().into_response(); }
+    match state.sessions.get(&id) {
+        Some(session_arc) => {
+            let session = session_arc.lock().await;
+            session.abort.store(true, Ordering::Relaxed);
+            axum::Json(serde_json::json!({"ok": true})).into_response()
+        }
+        None => not_found_error().into_response(),
+    }
+}
+
+/// DELETE /ag-ui/session/:id — remove a session.
+async fn delete_handler(
+    State(state): State<Arc<AgUiState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    if !check_auth(&state, &headers) { return auth_error().into_response(); }
+    match state.sessions.remove(&id) {
+        Some(_) => axum::Json(serde_json::json!({"ok": true})).into_response(),
+        None => not_found_error().into_response(),
+    }
+}
+
 // ── SSE helpers ───────────────────────────────────────────────────────────────
 
 fn send_run_event(
@@ -637,12 +672,14 @@ async fn run_real_agent(
     // Spawn the event mapper — converts AgentEvent → RunEvent → SSE.
     let thread_id_owned = thread_id.to_string();
     let run_id_owned = run_id.to_string();
+    let model_owned = model.to_string();
     let sse_tx_clone = sse_tx.clone();
     let mapper_handle = tokio::spawn(async move {
         map_agent_events_to_run_events(
             event_rx,
             &thread_id_owned,
             &run_id_owned,
+            &model_owned,
             &sse_tx_clone,
         ).await;
     });
@@ -674,6 +711,7 @@ async fn map_agent_events_to_run_events(
     mut rx: crate::events::AgentEventReceiver,
     thread_id: &str,
     run_id: &str,
+    model: &str,
     sse_tx: &tokio::sync::mpsc::UnboundedSender<Result<Event, std::convert::Infallible>>,
 ) {
     use crate::events::AgentEvent;
@@ -710,6 +748,14 @@ async fn map_agent_events_to_run_events(
                 }
             }
 
+            AgentEvent::StreamingThinking { thinking } => {
+                // Forward thinking as custom event
+                send_run_event(sse_tx, &RunEvent::Custom {
+                    name: "thinking_delta".to_string(),
+                    value: serde_json::json!({ "delta": thinking }),
+                });
+            }
+
             AgentEvent::TurnCompleted { .. } => {
                 if let Some(ref mid) = current_message_id {
                     send_run_event(sse_tx, &RunEvent::TextMessageEnd { message_id: mid.clone() });
@@ -735,8 +781,14 @@ async fn map_agent_events_to_run_events(
                 });
             }
 
-            AgentEvent::ToolUseCompleted { id, .. } => {
-                send_run_event(sse_tx, &RunEvent::ToolCallEnd { tool_call_id: id });
+            AgentEvent::ToolUseCompleted { id, result, .. } => {
+                // Extract result text and error status
+                let (result_text, is_error) = extract_tool_result(&result);
+                send_run_event(sse_tx, &RunEvent::ToolCallEnd {
+                    tool_call_id: id,
+                    result: Some(result_text),
+                    is_error: Some(is_error),
+                });
             }
 
             AgentEvent::ToolUsePermissionNeeded { id, name, input } => {
@@ -747,6 +799,31 @@ async fn map_agent_events_to_run_events(
                         "tool_name": name,
                         "input": input,
                     }),
+                });
+            }
+
+            AgentEvent::UsageUpdate { usage } => {
+                send_run_event(sse_tx, &RunEvent::Custom {
+                    name: "usage_update".to_string(),
+                    value: serde_json::json!({
+                        "input_tokens": usage.input_tokens,
+                        "output_tokens": usage.output_tokens,
+                        "model": model,
+                    }),
+                });
+            }
+
+            AgentEvent::Compacting => {
+                send_run_event(sse_tx, &RunEvent::Custom {
+                    name: "status".to_string(),
+                    value: serde_json::json!({ "message": "Compacting context..." }),
+                });
+            }
+
+            AgentEvent::CompactionDone => {
+                send_run_event(sse_tx, &RunEvent::Custom {
+                    name: "status".to_string(),
+                    value: serde_json::json!({ "message": "Compaction complete" }),
                 });
             }
 
@@ -763,7 +840,32 @@ async fn map_agent_events_to_run_events(
                 break;
             }
 
-            _ => {} // streaming thinking, compaction, usage — ignored
+            _ => {}
         }
     }
+}
+
+/// Extract text result and error flag from a ToolResultBlock.
+fn extract_tool_result(result: &claude_api::ToolResultBlock) -> (String, bool) {
+    let is_error = result.is_error;
+    let text = match &result.content {
+        claude_api::ToolResultContent::Text(s) => s.clone(),
+        claude_api::ToolResultContent::Blocks(blocks) => {
+            blocks.iter().filter_map(|block| {
+                match block {
+                    claude_api::ContentBlock::Text(tb) => Some(tb.text.as_str()),
+                    _ => None,
+                }
+            }).collect::<Vec<_>>().join("\n")
+        }
+    };
+
+    // Truncate very long results to avoid overwhelming the UI
+    let truncated = if text.len() > 10_000 {
+        format!("{}...\n\n[truncated: {} chars total]", &text[..10_000], text.len())
+    } else {
+        text
+    };
+
+    (truncated, is_error)
 }
