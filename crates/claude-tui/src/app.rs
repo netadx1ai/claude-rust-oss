@@ -842,6 +842,13 @@ impl App {
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
             }
+            SlashCommand::Version => {
+                let version = env!("CARGO_PKG_VERSION");
+                let msg = format!("clauderust v{}", version);
+                self.output.push(Message::System(msg));
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
+            }
             SlashCommand::Model(None) => {
                 self.model_picker = Some(ModelPickerState::new(self.status.model.clone()));
                 self.mode = AppMode::ModelPicker;
@@ -999,9 +1006,11 @@ impl App {
                     let mut entries = Vec::new();
                     if let Ok(rd) = std::fs::read_dir(&sessions_dir) {
                         for entry in rd.flatten() {
-                            if entry.path().is_dir() {
-                                if let Some(name) = entry.file_name().to_str() {
-                                    entries.push(name.to_string());
+                            let path = entry.path();
+                            // Sessions are stored as .jsonl files, not directories.
+                            if path.extension().map_or(false, |ext| ext == "jsonl") {
+                                if let Some(name) = path.file_stem() {
+                                    entries.push(name.to_string_lossy().to_string());
                                 }
                             }
                         }
@@ -2487,6 +2496,7 @@ impl App {
                 self.last_agent_event = None;
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
+                self.output.scroll_to_bottom();
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
             }
             AgentEvent::ToolUse {

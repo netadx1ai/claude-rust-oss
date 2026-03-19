@@ -1,7 +1,9 @@
 pub mod app;
+pub mod markdown;
 pub mod rasterizer;
 pub mod header;
 pub mod output;
 pub mod input_area;
 pub mod status;
+pub mod autocomplete;
 pub mod overlays;

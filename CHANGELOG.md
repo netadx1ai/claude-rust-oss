@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.13.0] - 2026-03-20
+
+### Added
+- **tui**: `/version` command — displays current version (aliases: `/ver`)
+- **tui**: `/status` enhanced — now shows version, model, session id, theme mode
+
+### Fixed
+- **tui**: agent stuck loading/spinner after response — `AgentEvent::TurnCompleted` now properly sends `AssistantDone` to TUI (was filtered, causing spinner to run forever)
+- **tui**: conversation turns 2+ not rendering — fixed event bridge to forward turn completion events
+- **tui**: autocomplete dropdown not showing — slash command popup now triggers correctly on `/` input
+- **tui**: state reset after agent done — properly resets mode to `Input`, scrolls to bottom
+
+### Changed
+- **version**: bumped 0.12.1 → 0.13.0 (breaking fix release)
+
 ## [0.12.13] - 2026-03-20
 
 ### Fixed

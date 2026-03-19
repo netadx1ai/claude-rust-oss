@@ -100,22 +100,42 @@ impl Default for CellColor {
 
 impl View {
     pub fn new() -> Self { Self::default() }
-    pub fn column() -> Self { Self { flex: FlexStyle { direction: FlexDirection::Column, ..Default::default() }, ..Default::default() } }
-    pub fn row() -> Self { Self { flex: FlexStyle { direction: FlexDirection::Row, ..Default::default() }, ..Default::default() } }
-    pub fn text(s: impl Into<String>) -> Self { 
-        Self { content: ViewContent::Text(vec![Span { text: s.into(), style: Default::default() }]), ..Default::default() }
-    }
-    pub fn empty() -> Self { Self::default() }
     
+    pub fn column() -> Self { 
+        Self { 
+            flex: FlexStyle { direction: FlexDirection::Column, ..Default::default() }, 
+            content: ViewContent::Empty,
+            children: Vec::new(),
+        } 
+    }
+    
+    pub fn row() -> Self { 
+        Self { 
+            flex: FlexStyle { direction: FlexDirection::Row, ..Default::default() }, 
+            content: ViewContent::Empty,
+            children: Vec::new(),
+        } 
+    }
+    
+    pub fn text(s: impl Into<String>) -> Self { 
+        Self { 
+            content: ViewContent::Text(vec![Span { text: s.into(), style: Default::default() }]), 
+            flex: FlexStyle::default(),
+            children: Vec::new(),
+        } 
+    }
+    
+    pub fn empty() -> Self { Self::default() }
+
     pub fn gap(mut self, g: f32) -> Self { self.flex.gap = g; self }
-    pub fn padding(mut self, p: u16) -> Self { 
-        self.flex.padding = Sides { top: p, right: p, bottom: p, left: p }; self 
+    pub fn padding(mut self, p: u16) -> Self {
+        self.flex.padding = Sides { top: p, right: p, bottom: p, left: p }; self
     }
-    pub fn padding_h(mut self, h: u16) -> Self { 
-        self.flex.padding.left = h; self.flex.padding.right = h; self 
+    pub fn padding_h(mut self, h: u16) -> Self {
+        self.flex.padding.left = h; self.flex.padding.right = h; self
     }
-    pub fn padding_v(mut self, v: u16) -> Self { 
-        self.flex.padding.top = v; self.flex.padding.bottom = v; self 
+    pub fn padding_v(mut self, v: u16) -> Self {
+        self.flex.padding.top = v; self.flex.padding.bottom = v; self
     }
     pub fn width(mut self, w: SizeConstraint) -> Self { self.flex.width = w; self }
     pub fn height(mut self, h: SizeConstraint) -> Self { self.flex.height = h; self }
@@ -129,19 +149,37 @@ impl View {
     pub fn border_title(mut self, t: impl Into<String>) -> Self { self.flex.border.title = Some(t.into()); self }
     pub fn child(mut self, c: View) -> Self { self.children.push(c); self }
     pub fn children(mut self, cs: Vec<View>) -> Self { self.children.extend(cs); self }
-    pub fn bold(self) -> Self { self.map_spans(|s| s.style.bold = true) }
-    pub fn dim(self) -> Self { self.map_spans(|s| s.style.dim = true) }
-    pub fn italic(self) -> Self { self.map_spans(|s| s.style.italic = true) }
-    pub fn underline(self) -> Self { self.map_spans(|s| s.style.underline = true) }
-    pub fn fg(self, color: CellColor) -> Self { self.map_spans(|s| s.style.fg = Some(color)) }
-    pub fn bg(self, color: CellColor) -> Self { self.map_spans(|s| s.style.bg = Some(color)) }
     
-    fn map_spans(mut self, f: impl Fn(&mut Span)) -> Self {
+    pub fn bold(mut self) -> Self { 
+        self.map_spans(|s| s.style.bold = true);
+        self
+    }
+    pub fn dim(mut self) -> Self { 
+        self.map_spans(|s| s.style.dim = true);
+        self
+    }
+    pub fn italic(mut self) -> Self { 
+        self.map_spans(|s| s.style.italic = true);
+        self
+    }
+    pub fn underline(mut self) -> Self { 
+        self.map_spans(|s| s.style.underline = true);
+        self
+    }
+    pub fn fg(mut self, color: CellColor) -> Self { 
+        self.map_spans(|s| s.style.fg = Some(color));
+        self
+    }
+    pub fn bg(mut self, color: CellColor) -> Self { 
+        self.map_spans(|s| s.style.bg = Some(color));
+        self
+    }
+
+    fn map_spans(&mut self, f: impl Fn(&mut Span)) {
         match &mut self.content {
             ViewContent::Text(spans) | ViewContent::TextNoWrap(spans) => spans.iter_mut().for_each(|s| f(s)),
             _ => {}
         }
-        self
     }
 }
 

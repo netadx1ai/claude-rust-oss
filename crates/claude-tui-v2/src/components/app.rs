@@ -31,6 +31,7 @@ use crate::components::{
         history_search::{render_history_search, HistorySearchState},
         todo_panel::{render_todo_panel, TodoPanelState},
         diff_dialog::{render_diff_dialog, DiffDialogState},
+        permission_prompt::render_permission_prompt,
     },
 };
 use crate::events::{AgentEvent, UiEvent, spawn_event_reader};
@@ -55,17 +56,18 @@ pub struct App {
     pub todo_panel: TodoPanelState,
     pub diff_dialog: DiffDialogState,
     pub permission: PermissionState,
-    
+    pub autocomplete: crate::components::autocomplete::AutocompleteState,
+
     colors: ThemeColors,
     theme: Signal<Theme>,
     vim_mode: bool,
     notifications_enabled: bool,
-    
+
     user_tx: UserInputTx,
     permission_tx: PermissionTx,
     should_quit: Signal<bool>,
     abort_flag: Arc<AtomicBool>,
-    
+
     keybindings: KeybindingManager,
     pending_tool_id: Signal<Option<String>>,
     skill_items: Vec<(String, String)>,
@@ -103,6 +105,7 @@ impl App {
             todo_panel: TodoPanelState::default(),
             diff_dialog: DiffDialogState::default(),
             permission: PermissionState::default(),
+            autocomplete: crate::components::autocomplete::AutocompleteState::new(),
             colors,
             theme: Signal::new(theme),
             vim_mode,
@@ -136,7 +139,7 @@ impl App {
     fn render(&self, width: u16, height: u16) -> View {
         let header = render_header("Claude", &self.status.model, "", &self.colors);
         let output_height = height.saturating_sub(4);
-        let output = render_output(&self.output, &self.colors, output_height);
+        let output = render_output(&self.output, &self.colors, output_height, width);
         let input = render_input(&self.input, &self.colors, "> ");
         let status = render_status(&self.status, &self.colors);
 
@@ -148,6 +151,7 @@ impl App {
             .child(input)
             .child(status);
 
+        // Render overlays and popups
         match self.mode {
             AppMode::Settings => {
                 main = main.child(render_settings(&self.settings, &self.colors));
@@ -167,9 +171,17 @@ impl App {
             AppMode::DiffDialog => {
                 main = main.child(render_diff_dialog(&self.diff_dialog, &self.colors, height));
             }
+            AppMode::PermissionPrompt => {
+                main = main.child(render_permission_prompt(&self.permission, &self.colors));
+            }
             _ => {}
         }
-        
+
+        // Render autocomplete popup (on top of everything in Input mode)
+        if self.mode == AppMode::Input && self.autocomplete.visible {
+            main = main.child(crate::components::autocomplete::render_autocomplete(&self.autocomplete, &self.colors));
+        }
+
         main
     }
     
@@ -212,8 +224,49 @@ impl App {
                     self.handle_action(action);
                     return;
                 }
+                
+                // Handle autocomplete navigation
+                if self.autocomplete.visible {
+                    use crossterm::event::KeyCode;
+                    match key.code {
+                        KeyCode::Tab | KeyCode::Down => {
+                            self.autocomplete.select_next();
+                            mark_dirty();
+                            return;
+                        }
+                        KeyCode::Up => {
+                            self.autocomplete.select_prev();
+                            mark_dirty();
+                            return;
+                        }
+                        KeyCode::Enter => {
+                            if let Some((cmd, _)) = self.autocomplete.selected_suggestion() {
+                                // Insert selected command
+                                self.input.lines.set(vec![cmd.clone()]);
+                                self.autocomplete.clear();
+                                mark_dirty();
+                            }
+                            return;
+                        }
+                        KeyCode::Esc => {
+                            self.autocomplete.clear();
+                            mark_dirty();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                
+                // Handle regular input
                 if let Some(text) = self.input.handle_key(key) {
+                    // Update autocomplete
+                    self.autocomplete.update_query(text.clone(), &self.skill_items);
                     self.submit_input(text);
+                } else {
+                    // Update autocomplete on any character input
+                    let current_text = self.input.get_text();
+                    self.autocomplete.update_query(current_text, &self.skill_items);
+                    mark_dirty();
                 }
             }
             AppMode::Settings => {
@@ -317,19 +370,61 @@ impl App {
             AppMode::PermissionPrompt => {
                 use crossterm::event::KeyCode;
                 match key.code {
-                    KeyCode::Char('y') | KeyCode::Enter => {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => {
                         if let Some(tool_id) = self.pending_tool_id.get() {
                             let _ = self.permission_tx.send((tool_id, PermissionResponse::AllowOnce));
                         }
                         self.pending_tool_id.set(None);
                         self.mode = AppMode::Input; mark_dirty();
                     }
-                    KeyCode::Char('n') | KeyCode::Esc => {
+                    KeyCode::Char('a') | KeyCode::Char('A') => {
+                        if let Some(tool_id) = self.pending_tool_id.get() {
+                            let _ = self.permission_tx.send((tool_id, PermissionResponse::AllowAlways));
+                        }
+                        self.pending_tool_id.set(None);
+                        self.mode = AppMode::Input; mark_dirty();
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                         if let Some(tool_id) = self.pending_tool_id.get() {
                             let _ = self.permission_tx.send((tool_id, PermissionResponse::Deny));
                         }
                         self.pending_tool_id.set(None);
                         self.mode = AppMode::Input; mark_dirty();
+                    }
+                    KeyCode::Char('d') | KeyCode::Char('D') => {
+                        if let Some(tool_id) = self.pending_tool_id.get() {
+                            let _ = self.permission_tx.send((tool_id, PermissionResponse::DenyAlways));
+                        }
+                        self.pending_tool_id.set(None);
+                        self.mode = AppMode::Input; mark_dirty();
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => {
+                        self.permission.selected = self.permission.selected.saturating_sub(1);
+                        mark_dirty();
+                    }
+                    KeyCode::Right | KeyCode::Char('l') => {
+                        self.permission.selected = (self.permission.selected + 1).min(3);
+                        mark_dirty();
+                    }
+                    KeyCode::Tab => {
+                        self.permission.selected = (self.permission.selected + 1) % 4;
+                        mark_dirty();
+                    }
+                    KeyCode::Enter => {
+                        let response = match self.permission.selected {
+                            0 => PermissionResponse::AllowOnce,
+                            1 => PermissionResponse::AllowAlways,
+                            2 | _ => PermissionResponse::Deny,
+                        };
+                        if let Some(tool_id) = self.pending_tool_id.get() {
+                            let _ = self.permission_tx.send((tool_id, response));
+                        }
+                        self.pending_tool_id.set(None);
+                        self.mode = AppMode::Input; mark_dirty();
+                    }
+                    KeyCode::Char('e') if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+                        self.permission.toggle_explanation();
+                        mark_dirty();
                     }
                     _ => {}
                 }
@@ -392,6 +487,10 @@ impl App {
                 self.status.is_busy = false;
                 self.output.scroll_to_bottom();
             }
+            AgentEvent::Thinking { text } => {
+                self.output.push(Message::Thinking { text, collapsed: false });
+                mark_dirty();
+            }
             AgentEvent::ToolUse { tool_id, tool_name, description } => {
                 self.mode = AppMode::ToolExecution; mark_dirty();
                 self.output.push(Message::ToolUse {
@@ -402,11 +501,9 @@ impl App {
                 });
                 self.status.is_busy = true;
             }
-            AgentEvent::ToolResult { tool_id, output, is_error } => {
+            AgentEvent::ToolResult { tool_id, tool_name, output, is_error } => {
                 self.output.update_tool_status(&tool_id, if is_error { ToolStatus::Error } else { ToolStatus::Done });
-                if is_error {
-                    self.output.push(Message::ToolResult { tool_id, output, is_error });
-                }
+                self.output.push(Message::ToolResult { tool_id, tool_name, output, is_error });
             }
             AgentEvent::PermissionRequest { tool_id, tool_name, description, .. } => {
                 self.pending_tool_id.set(Some(tool_id.clone()));
