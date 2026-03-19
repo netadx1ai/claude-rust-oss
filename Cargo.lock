@@ -688,7 +688,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "claude-api"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "claude-cli"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "claude-config"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "claude-core"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "claude-mcp"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "claude-permissions"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "claude-prompt"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "claude-skills"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "claude-config",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "claude-tools"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "claude-tui"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "claude-tui-v2"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "claude-ui"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "chrono",

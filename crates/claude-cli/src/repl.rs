@@ -728,12 +728,15 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                         }
                         // Events that don't need TUI forwarding.
                         AgentEvent::TurnStarted { .. }
-                        | AgentEvent::TurnCompleted { .. }
                         | AgentEvent::Compacting
                         | AgentEvent::CompactionDone
                         | AgentEvent::StreamingThinking { .. } => continue,
+                        
                         // Signal TUI that the assistant turn is complete.
-                        AgentEvent::Completed { .. } => TuiAgentEvent::AssistantDone,
+                        AgentEvent::TurnCompleted { .. } | AgentEvent::Completed { .. } => {
+                            let _ = bridge_tui_tx.send(TuiAgentEvent::AssistantDone);
+                            continue;
+                        }
                     };
                     if bridge_tui_tx.send(tui_event).is_err() {
                         break;

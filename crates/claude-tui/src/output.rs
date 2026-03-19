@@ -425,10 +425,18 @@ impl OutputState {
             // Recompute visual line count.
             self.cached_visual_lines = wrapped_line_count(&self.line_cache, viewport_width);
             self.cached_width = viewport_width;
+            // If auto-scroll is enabled, jump to the bottom after rebuilding content.
+            if self.auto_scroll {
+                self.scroll_offset = u32::MAX;
+            }
         } else if self.cached_width != viewport_width && viewport_width > 0 {
             // Width changed (resize) — recompute visual lines from existing cache.
             self.cached_visual_lines = wrapped_line_count(&self.line_cache, viewport_width);
             self.cached_width = viewport_width;
+            // If auto-scroll is enabled, jump to the bottom after resize.
+            if self.auto_scroll {
+                self.scroll_offset = u32::MAX;
+            }
         }
         OutputWidget {
             state: self,

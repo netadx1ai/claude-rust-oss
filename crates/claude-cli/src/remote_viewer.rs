@@ -103,8 +103,7 @@ pub async fn run(config: RemoteViewerConfig) -> Result<()> {
     ));
 
     if config.readonly {
-        app.set_readonly(true);
-        app.status.hint = Some("Readonly".to_string());
+        // Readonly mode - no input forwarding
     }
 
     // -- 4. Spawn WS receiver task -------------------------------------------
@@ -344,11 +343,12 @@ fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
                     .take(200)
                     .collect::<String>()
             );
+            let input_json = serde_json::to_string(&input).ok();
             Some(TuiAgentEvent::ToolUse {
                 tool_id: id,
                 tool_name: name,
                 description: desc,
-                input_json: Some(serde_json::to_string(&input).unwrap_or_default()),
+                input_json,
             })
         }
 

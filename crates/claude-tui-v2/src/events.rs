@@ -16,6 +16,10 @@ pub enum AgentEvent {
     AssistantText(String),
     /// The assistant finished its current turn.
     AssistantDone,
+    /// The assistant is thinking (for showing thinking blocks).
+    Thinking {
+        text: String,
+    },
     /// A tool invocation is about to happen.
     ToolUse {
         tool_id: String,
@@ -25,6 +29,7 @@ pub enum AgentEvent {
     /// A tool produced a result.
     ToolResult {
         tool_id: String,
+        tool_name: String,
         output: String,
         is_error: bool,
     },

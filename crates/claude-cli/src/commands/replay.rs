@@ -123,11 +123,12 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
                     .take(200)
                     .collect::<String>()
             );
+            let input_json = serde_json::to_string(&input).ok();
             Some(TuiAgentEvent::ToolUse {
                 tool_id: id,
                 tool_name: name,
                 description: desc,
-                input_json: Some(serde_json::to_string(&input).unwrap_or_default()),
+                input_json,
             })
         }
         AgentEvent::ToolUseCompleted { id, name, result } => {

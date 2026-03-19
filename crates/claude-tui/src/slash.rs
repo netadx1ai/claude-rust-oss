@@ -54,6 +54,7 @@ pub enum SlashCommand {
     Diff,
     Copy(Option<usize>),
     Export(Option<String>),
+    Version,
 
     // ── Configuration ─────────────────────────────────────────────────
     Config,
@@ -130,6 +131,7 @@ impl SlashCommand {
             "diff" => Self::Diff,
             "copy" => Self::Copy(args_str.and_then(|a| a.parse().ok())),
             "export" => Self::Export(args_str.map(String::from)),
+            "version" | "ver" => Self::Version,
 
             // Configuration
             "config" | "settings" => Self::Config,
@@ -185,6 +187,7 @@ impl SlashCommand {
                 | Self::Diff
                 | Self::Copy(_)
                 | Self::Export(_)
+                | Self::Version
                 | Self::Config
                 | Self::Permissions
                 | Self::Fast(_)
