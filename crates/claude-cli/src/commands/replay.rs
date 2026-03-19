@@ -127,9 +127,10 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
                 tool_id: id,
                 tool_name: name,
                 description: desc,
+                input_json: Some(serde_json::to_string(&input).unwrap_or_default()),
             })
         }
-        AgentEvent::ToolUseCompleted { id, name: _, result } => {
+        AgentEvent::ToolUseCompleted { id, name, result } => {
             let output = match &result.content {
                 claude_api::types::ToolResultContent::Text(t) => {
                     t.chars().take(2000).collect::<String>()
@@ -140,6 +141,7 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
             };
             Some(TuiAgentEvent::ToolResult {
                 tool_id: id,
+                tool_name: name,
                 output,
                 is_error: result.is_error,
             })

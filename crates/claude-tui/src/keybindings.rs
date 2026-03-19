@@ -344,13 +344,21 @@ impl KeybindingManager {
         );
 
         // ── Streaming ──────────────────────────────────────────────
+        // During streaming/tool execution, allow interrupting and switching back to input.
         bindings.insert(
             KeybindingContext::Streaming,
-            vec![Keybinding {
-                key: KeyCombo::plain(KeyCode::Esc),
-                action: Action::AbortStreaming,
-                description: "Abort streaming response",
-            }],
+            vec![
+                Keybinding {
+                    key: KeyCombo::plain(KeyCode::Esc),
+                    action: Action::AbortStreaming,
+                    description: "Abort streaming response",
+                },
+                Keybinding {
+                    key: KeyCombo::plain(KeyCode::Char('i')),
+                    action: Action::Cancel,
+                    description: "Switch to input mode",
+                },
+            ],
         );
 
         // ── Permission prompt ──────────────────────────────────────
@@ -445,6 +453,11 @@ impl KeybindingManager {
                     key: KeyCombo::plain(KeyCode::Down),
                     action: Action::SelectDown,
                     description: "Next suggestion",
+                },
+                Keybinding {
+                    key: KeyCombo::plain(KeyCode::Enter),
+                    action: Action::SelectConfirm,
+                    description: "Accept suggestion",
                 },
                 Keybinding {
                     key: KeyCombo::plain(KeyCode::Tab),

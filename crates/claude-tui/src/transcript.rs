@@ -36,7 +36,7 @@ impl TranscriptEntry {
             Message::ToolUse { tool_name, description, .. } => {
                 ("tool".to_string(), format!("[{tool_name}] {description}"))
             }
-            Message::ToolResult { tool_name, output, is_error } => {
+            Message::ToolResult { tool_name, output, is_error, .. } => {
                 let prefix = if *is_error { "Error: " } else { "" };
                 let name = if tool_name.is_empty() { "tool" } else { tool_name.as_str() };
                 ("tool".to_string(), format!("[{name}] {prefix}{output}"))

@@ -223,33 +223,33 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
         sections::auto_memory_section(&params.memory_dir, params.memory_file_exists),
         "global",
     ));
-    if let Some(ref text) = auto_memory_content_section(&params.auto_memory) {
-        blocks.push(SystemPromptBlock::new(text.clone()));
+    if let Some(text) = auto_memory_content_section(&params.auto_memory) {
+        blocks.push(SystemPromptBlock::new(text));
     }
 
     // 9. Language
-    if let Some(ref text) = language_section(&params.language) {
-        blocks.push(SystemPromptBlock::new(text.clone()));
+    if let Some(text) = language_section(&params.language) {
+        blocks.push(SystemPromptBlock::new(text));
     }
 
     // 10. Output style
-    if let Some(ref text) = output_style_section(&params.output_style) {
-        blocks.push(SystemPromptBlock::new(text.clone()));
+    if let Some(text) = output_style_section(&params.output_style) {
+        blocks.push(SystemPromptBlock::new(text));
     }
 
     // 11. MCP instructions
-    if let Some(ref text) = mcp_instructions_section(&params.mcp_instructions) {
-        blocks.push(SystemPromptBlock::new(text.clone()));
+    if let Some(text) = mcp_instructions_section(&params.mcp_instructions) {
+        blocks.push(SystemPromptBlock::new(text));
     }
 
     // 12. Scratchpad
-    if let Some(ref text) = scratchpad_section(&params.scratchpad) {
-        blocks.push(SystemPromptBlock::new(text.clone()));
+    if let Some(text) = scratchpad_section(&params.scratchpad) {
+        blocks.push(SystemPromptBlock::new(text));
     }
 
     // 13. Brief mode
-    if let Some(ref text) = brief_mode_section(params.brief_mode) {
-        blocks.push(SystemPromptBlock::new(text.clone()));
+    if let Some(text) = brief_mode_section(params.brief_mode) {
+        blocks.push(SystemPromptBlock::new(text));
     }
 
     // 14. Skill descriptions — list available skills so the model knows what

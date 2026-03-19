@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.13] - 2026-03-20
+
+### Fixed
+- **tui**: render response stuck issue — `AgentEvent::Completed` now forwarded as `AssistantDone` to TUI (was being filtered out)
+- **tui**: keyboard input during tool execution — added `i` key to switch back to input mode during long-running tools
+- **tui**: slash command autocomplete — Enter key now works (was Tab only), space added after command for typing arguments
+- **tui**: tool read output — shows line count only, no content/code display
+- **tui**: tool edit/write — unified diff view with colors (green additions, red deletions)
+- **cli**: bridge task race condition — 50ms delay before abort ensures all streaming events flush to TUI
+
 ## [0.12.12] - 2026-03-20
 
 ### Added

@@ -55,10 +55,6 @@ impl AutocompleteState {
         }
     }
 
-    fn filter(query: &str) -> Vec<(String, String)> {
-        Self::filter_with_extra(query, &[])
-    }
-
     fn filter_with_extra(query: &str, extra: &[(String, String)]) -> Vec<(String, String)> {
         let mut results: Vec<(String, String)> = SLASH_COMMANDS
             .iter()
@@ -117,53 +113,18 @@ impl AutocompleteState {
     }
 }
 
-/// A single autocomplete command entry with metadata.
-#[derive(Debug, Clone)]
-pub struct AutocompleteItem {
-    /// The slash command string, e.g. `"/compact"`.
-    pub command: String,
-    /// Short description of what the command does.
-    pub description: String,
-    /// Category: `"builtin"` or `"skill"`.
-    pub category: String,
-}
 
-impl AutocompleteState {
-    /// Build a list of all autocomplete commands by merging builtins with skills
-    /// from the provided registry.
-    pub fn load_from_registry(registry: &SkillRegistry) -> Vec<AutocompleteItem> {
-        let mut commands = Self::builtin_commands();
-        for skill in registry.list_invocable() {
-            commands.push(AutocompleteItem {
-                command: format!("/{}", skill.name),
-                description: skill.description.clone(),
-                category: "skill".to_string(),
-            });
-        }
-        commands
-    }
-
-    /// Return the hardcoded built-in commands as `AutocompleteItem` values.
-    fn builtin_commands() -> Vec<AutocompleteItem> {
-        SLASH_COMMANDS
-            .iter()
-            .map(|(cmd, desc)| AutocompleteItem {
-                command: cmd.to_string(),
-                description: desc.to_string(),
-                category: "builtin".to_string(),
-            })
-            .collect()
-    }
-}
 
 /// Check whether the current input text should trigger autocomplete.
 ///
-/// Returns `Some(prefix)` if the input starts with `/` and is a single line,
-/// or `None` if autocomplete should not be shown.
+/// Returns `Some(prefix)` if the input starts with `/` and is still within
+/// the command name (no space yet — once the user adds a space they are typing
+/// arguments, and autocomplete should not re-open).
 pub fn should_autocomplete(input_text: &str) -> Option<String> {
     let trimmed = input_text.trim_end();
-    if trimmed.starts_with('/') && !trimmed.contains('\n') {
-        // Extract the part after `/`.
+    // Only show autocomplete while typing the command name itself.
+    // Once a space appears the command has been chosen and arguments follow.
+    if trimmed.starts_with('/') && !trimmed.contains('\n') && !trimmed.contains(' ') {
         Some(trimmed[1..].to_string())
     } else {
         None

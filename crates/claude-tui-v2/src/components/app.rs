@@ -134,13 +134,12 @@ impl App {
     }
     
     fn render(&self, width: u16, height: u16) -> View {
-        let mode = self.mode;
         let header = render_header("Claude", &self.status.model, "", &self.colors);
         let output_height = height.saturating_sub(4);
         let output = render_output(&self.output, &self.colors, output_height);
         let input = render_input(&self.input, &self.colors, "> ");
-        let status = render_status(&self.status, mode, &self.colors);
-        
+        let status = render_status(&self.status, &self.colors);
+
         let mut main = View::column()
             .width(SizeConstraint::Fixed(width))
             .height(SizeConstraint::Fixed(height))
@@ -148,8 +147,8 @@ impl App {
             .child(output)
             .child(input)
             .child(status);
-        
-        match mode {
+
+        match self.mode {
             AppMode::Settings => {
                 main = main.child(render_settings(&self.settings, &self.colors));
             }

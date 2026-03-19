@@ -348,10 +348,11 @@ fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
                 tool_id: id,
                 tool_name: name,
                 description: desc,
+                input_json: Some(serde_json::to_string(&input).unwrap_or_default()),
             })
         }
 
-        CoreAgentEvent::ToolUseCompleted { id, name: _, result } => {
+        CoreAgentEvent::ToolUseCompleted { id, name, result } => {
             let output = match &result.content {
                 ToolResultContent::Text(t) => t.chars().take(2000).collect::<String>(),
                 ToolResultContent::Blocks(blocks) => {
@@ -360,6 +361,7 @@ fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
             };
             Some(TuiAgentEvent::ToolResult {
                 tool_id: id,
+                tool_name: name,
                 output,
                 is_error: result.is_error,
             })
