@@ -226,7 +226,8 @@ pub enum ToolResultContent {
 pub struct ThinkingBlock {
     /// The thinking text content.
     pub thinking: String,
-    /// A cryptographic signature for the thinking block.
+    /// A cryptographic signature for the thinking block (absent on non-Anthropic models).
+    #[serde(default)]
     pub signature: String,
 }
 

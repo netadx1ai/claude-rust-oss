@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.12] - 2026-03-20
+
+### Added
+- **tui-v2**: new crate `claude-tui-v2` — Taffy 0.9 + crossterm, Ink-equivalent architecture (no ratatui)
+  - CSS Flexbox layout via Taffy, double-buffered CellBuffer diff rendering
+  - Signal<T> reactive primitives, full keybindings/slash command ports (17 tests)
+  - All AppModes, overlays (settings, model picker, theme picker, history search, todo panel, diff dialog)
+
+### Fixed
+- **api**: `ThinkingBlock.signature` now `#[serde(default)]` — fixes stream error on non-Anthropic models (MiniMax, etc.) that omit the field
+
 ## [0.12.11] - 2026-03-19
 
 ### Fixed
