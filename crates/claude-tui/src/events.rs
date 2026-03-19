@@ -21,10 +21,13 @@ pub enum AgentEvent {
         tool_id: String,
         tool_name: String,
         description: String,
+        /// Full JSON input for the tool (used to render diffs for edit/write).
+        input_json: Option<String>,
     },
     /// A tool produced a result.
     ToolResult {
         tool_id: String,
+        tool_name: String,
         output: String,
         is_error: bool,
     },

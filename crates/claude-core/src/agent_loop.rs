@@ -494,8 +494,7 @@ impl AgentLoop {
                     // Finish streaming tool execution (Pi6): collect results
                     // from tools that were already started during streaming,
                     // then execute any remaining sequential tools.
-                    let has_streaming_tools = streaming_executor.tool_count() > 0;
-                    let tool_results = if has_streaming_tools {
+                    let tool_results = if streaming_executor.tool_count() > 0 {
                         info!(
                             "Streaming executor: {} tools started during stream, {} pending",
                             streaming_executor.in_progress_count(),

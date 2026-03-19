@@ -88,8 +88,7 @@ impl Message {
                 ContentBlock::Text(t) => Some(t.text.as_str()),
                 _ => None,
             })
-            .collect::<Vec<_>>()
-            .join("")
+            .collect()
     }
 }
 

@@ -670,32 +670,25 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                             TuiAgentEvent::AssistantText(text)
                         }
                         AgentEvent::ToolUseStarted { id, name, input } => {
-                            let desc = format!(
-                                "{} {}",
-                                name,
-                                serde_json::to_string(&input)
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .take(200)
-                                    .collect::<String>()
-                            );
+                            let desc = crate::repl::tool_description(&name, &input);
+                            let input_json = serde_json::to_string(&input).ok();
                             TuiAgentEvent::ToolUse {
                                 tool_id: id,
                                 tool_name: name,
                                 description: desc,
+                                input_json,
                             }
                         }
-                        AgentEvent::ToolUseCompleted { id, name: _, result } => {
+                        AgentEvent::ToolUseCompleted { id, name, result } => {
                             let output = match &result.content {
-                                claude_api::types::ToolResultContent::Text(t) => {
-                                    t.chars().take(2000).collect::<String>()
-                                }
+                                claude_api::types::ToolResultContent::Text(t) => t.clone(),
                                 claude_api::types::ToolResultContent::Blocks(blocks) => {
                                     format!("[{} content blocks]", blocks.len())
                                 }
                             };
                             TuiAgentEvent::ToolResult {
                                 tool_id: id,
+                                tool_name: name,
                                 output,
                                 is_error: result.is_error,
                             }
@@ -738,8 +731,9 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                         | AgentEvent::TurnCompleted { .. }
                         | AgentEvent::Compacting
                         | AgentEvent::CompactionDone
-                        | AgentEvent::StreamingThinking { .. }
-                        | AgentEvent::Completed { .. } => continue,
+                        | AgentEvent::StreamingThinking { .. } => continue,
+                        // Signal TUI that the assistant turn is complete.
+                        AgentEvent::Completed { .. } => TuiAgentEvent::AssistantDone,
                     };
                     if bridge_tui_tx.send(tui_event).is_err() {
                         break;
@@ -758,11 +752,9 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
             );
 
             // The bridge task will end once core_event_tx is dropped (when
-            // agent_loop goes out of scope). Abort it in case it's stuck.
+            // agent_loop goes out of scope). Wait for it to flush events.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             bridge_handle.abort();
-
-            // Signal the TUI that the assistant is done for this turn.
-            let _ = tui_tx.send(TuiAgentEvent::AssistantDone);
         }
     });
 
@@ -810,4 +802,41 @@ fn apply_cli_overrides(cli: &Cli, mgr: &mut SettingsManager) {
     }
 
     mgr.apply_flags(flags);
+}
+
+/// Build a human-readable description for a tool invocation.
+///
+/// For file-reading tools, shows the path. For bash, shows the command.
+/// Other tools show a compact JSON summary.
+pub(crate) fn tool_description(name: &str, input: &serde_json::Value) -> String {
+    let obj = input.as_object();
+    match name {
+        "read" | "readfile" | "read_file" | "view" => {
+            let path = obj
+                .and_then(|o| o.get("path").or_else(|| o.get("file_path")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            format!("{path}")
+        }
+        "edit" | "editfile" | "edit_file" | "replace" | "write" | "writefile" | "write_file" | "create" => {
+            let path = obj
+                .and_then(|o| o.get("path").or_else(|| o.get("file_path")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            format!("{path}")
+        }
+        "bash" | "shell" | "run" => {
+            obj.and_then(|o| o.get("command"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .chars()
+                .take(120)
+                .collect()
+        }
+        _ => serde_json::to_string(input)
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect(),
+    }
 }

@@ -565,6 +565,14 @@ impl InputState {
         &self.lines[self.cursor_row]
     }
 
+    fn move_to_first_non_whitespace(&self) -> usize {
+        let line = self.current_line();
+        line.char_indices()
+            .find(|(_, ch)| !ch.is_whitespace())
+            .map(|(idx, _)| idx)
+            .unwrap_or(0)
+    }
+
     fn insert_char(&mut self, c: char) {
         let col = self.cursor_col.min(self.lines[self.cursor_row].len());
         self.lines[self.cursor_row].insert(col, c);
@@ -667,15 +675,6 @@ impl InputState {
             self.cursor_row += 1;
             self.cursor_col = self.cursor_col.min(self.lines[self.cursor_row].len());
         }
-    }
-
-    /// Move cursor to first non-whitespace char on current line; returns new col.
-    fn move_to_first_non_whitespace(&self) -> usize {
-        self.lines[self.cursor_row]
-            .char_indices()
-            .find(|(_, c)| !c.is_whitespace())
-            .map(|(i, _)| i)
-            .unwrap_or(0)
     }
 
     /// Move forward one word (vim `w`).
@@ -959,11 +958,6 @@ impl InputState {
                 self.insert_char(c);
             }
         }
-    }
-
-    /// Set the input text from external code (e.g. external editor result).
-    pub fn set_text_public(&mut self, text: &str) {
-        self.set_text(text);
     }
 
     fn set_text(&mut self, text: &str) {

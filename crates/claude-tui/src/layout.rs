@@ -55,22 +55,9 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
         ])
         .split(area);
 
-    // On wide terminals, center the output area with max-width.
-    let output = if chunks[1].width > MAX_CONTENT_WIDTH {
-        let padding = (chunks[1].width - MAX_CONTENT_WIDTH) / 2;
-        Rect::new(
-            chunks[1].x + padding,
-            chunks[1].y,
-            MAX_CONTENT_WIDTH,
-            chunks[1].height,
-        )
-    } else {
-        chunks[1]
-    };
-
     AppLayout {
         header: chunks[0],
-        output,
+        output: chunks[1],
         separator: chunks[2],
         status: chunks[3],
         input: chunks[4],

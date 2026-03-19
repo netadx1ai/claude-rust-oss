@@ -1,5 +1,6 @@
 //! Main TUI application — event loop, terminal setup, and state management.
 
+use std::collections::HashMap;
 use std::io::{self, Stdout, Write as _};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
@@ -635,6 +636,8 @@ pub struct App {
     pub file_path_buffer: String,
     /// Status message to flash in the status bar (used for attachment feedback).
     pub status_message: Option<String>,
+    /// Cached tool inputs keyed by tool_id (used for diff rendering on results).
+    tool_inputs: HashMap<String, Option<String>>,
     /// Channel to send user messages to the agent.
     user_tx: UserInputTx,
     /// Channel to send permission responses.
@@ -725,6 +728,7 @@ impl App {
             pending_action: None,
             file_path_buffer: String::new(),
             status_message: None,
+            tool_inputs: HashMap::new(),
             user_tx,
             permission_tx,
             keybindings,
@@ -1730,7 +1734,7 @@ impl App {
                     let current_text = self.input.text();
                     match Self::open_external_editor(terminal, &current_text) {
                         Ok(new_text) => {
-                            self.input.set_text_public(&new_text);
+                            self.input.set_text_external(&new_text);
                         }
                         Err(e) => {
                             self.output.push(Message::System(
@@ -1749,6 +1753,13 @@ impl App {
                     self.mode = AppMode::Input;
                     self.status.mode = AppMode::Input;
                     self.status.set_flash("Streaming aborted");
+                    return;
+                }
+                // Allow switching back to input mode during tool execution (long-running tools).
+                Action::Cancel if self.mode == AppMode::ToolExecution => {
+                    self.mode = AppMode::Input;
+                    self.status.mode = AppMode::Input;
+                    self.status.set_flash("Switched to input mode");
                     return;
                 }
 
@@ -2012,8 +2023,9 @@ impl App {
                 Action::SelectConfirm if self.mode == AppMode::Autocomplete => {
                     if let Some(ref ac) = self.autocomplete {
                         if let Some(cmd) = ac.selected_command() {
-                            let cmd = cmd.to_string();
-                            self.input.set_text_public(&cmd);
+                            // Add a space after the command so user can continue typing arguments.
+                            let cmd_with_space = format!("{} ", cmd);
+                            self.input.set_text_external(&cmd_with_space);
                         }
                     }
                     self.autocomplete = None;
@@ -2218,7 +2230,7 @@ impl App {
                     if let Some(ref hs) = self.history_search {
                         if let Some(idx) = hs.selected_history_index() {
                             if let Some(text) = self.input.history_get(idx) {
-                                self.input.set_text_public(&text);
+                                self.input.set_text_external(&text);
                             }
                         }
                     }
@@ -2298,6 +2310,13 @@ impl App {
                     self.mode = AppMode::Input;
                     self.status.mode = AppMode::Input;
                 }
+            }
+            // Allow typing (pre-buffering) during streaming/tool execution.
+            // Keys are accepted into the input box but Enter is suppressed until
+            // streaming finishes. The pending text is visible so the user knows
+            // their input was captured.
+            AppMode::Streaming | AppMode::ToolExecution => {
+                self.input.handle_key(key);
             }
             AppMode::Autocomplete => {
                 if let Some(text) = self.input.handle_key(key) {
@@ -2471,13 +2490,16 @@ impl App {
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
             }
             AgentEvent::ToolUse {
-                tool_id: _,
+                tool_id,
                 tool_name,
                 description,
+                input_json,
             } => {
+                self.tool_inputs.insert(tool_id, input_json.clone());
                 self.output.push(Message::ToolUse {
                     tool_name: tool_name.clone(),
                     description: description.clone(),
+                    input_json,
                 });
                 // Also add a progress indicator.
                 self.output.push_tool_progress(tool_name, description);
@@ -2485,14 +2507,17 @@ impl App {
                 self.status.mode = AppMode::ToolExecution;
             }
             AgentEvent::ToolResult {
-                tool_id: _,
+                tool_id,
+                tool_name,
                 output,
                 is_error,
             } => {
+                let input_json = self.tool_inputs.remove(&tool_id).flatten();
                 self.output.push(Message::ToolResult {
-                    tool_name: String::new(),
+                    tool_name,
                     output,
                     is_error,
+                    input_json,
                 });
             }
             AgentEvent::FileEditProposal {

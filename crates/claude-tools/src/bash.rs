@@ -572,7 +572,7 @@ fn build_linux_sandbox_command(cmd: &str, shell: &str, cwd: &std::path::PathBuf)
     command
 }
 
-/// Options controlling the seatbelt sandbox profile.
+
 struct SandboxOptions {
     /// Whether network access is allowed.
     allow_network: bool,

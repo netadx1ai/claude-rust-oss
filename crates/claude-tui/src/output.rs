@@ -12,6 +12,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget, Widget, Wrap},
 };
+use serde_json;
+use similar::{ChangeTag, TextDiff};
 use std::sync::OnceLock;
 use unicode_width::UnicodeWidthStr;
 use syntect::easy::HighlightLines;
@@ -211,12 +213,15 @@ pub enum Message {
     ToolUse {
         tool_name: String,
         description: String,
+        /// Raw JSON input (used to render inline diffs for edit/write tools).
+        input_json: Option<String>,
     },
     /// A tool result.
     ToolResult {
         tool_name: String,
         output: String,
         is_error: bool,
+        input_json: Option<String>,
     },
     /// An informational / system message.
     System(String),
@@ -512,17 +517,19 @@ impl OutputWidgetBuilder<'_> {
                 Message::ToolUse {
                     tool_name,
                     description,
+                    input_json,
                 } => {
                     let kind = ToolKind::from_name(tool_name);
-                    self.render_tool_use(&mut lines, tool_name, description, &kind);
+                    self.render_tool_use(&mut lines, tool_name, description, input_json.as_deref(), &kind);
                 }
                 Message::ToolResult {
                     tool_name,
                     output,
                     is_error,
+                    input_json,
                 } => {
                     let kind = ToolKind::from_name(tool_name);
-                    self.render_tool_result(&mut lines, tool_name, output, *is_error, &kind);
+                    self.render_tool_result(&mut lines, tool_name, output, *is_error, input_json.as_deref(), &kind);
                 }
                 Message::System(text) => {
                     let style = Style::default()
@@ -595,6 +602,7 @@ impl OutputWidgetBuilder<'_> {
         lines: &mut Vec<Line<'static>>,
         tool_name: &str,
         description: &str,
+        _input_json: Option<&str>,
         kind: &ToolKind,
     ) {
         let border_color = match kind {
@@ -669,6 +677,7 @@ impl OutputWidgetBuilder<'_> {
         tool_name: &str,
         output: &str,
         is_error: bool,
+        input_json: Option<&str>,
         kind: &ToolKind,
     ) {
         if is_error {
@@ -716,27 +725,64 @@ impl OutputWidgetBuilder<'_> {
                 }
                 lines.push(Line::raw(String::new()));
             }
-            ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
-                // Content preview with code-block-like styling
-                let preview_lines: Vec<&str> = output.lines().take(20).collect();
-                for (i, line) in preview_lines.iter().enumerate() {
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            format!("{:>4} ", i + 1),
+            ToolKind::Read => {
+                // Read: Just show the line count summary
+                let count = output.lines().count();
+                lines.push(Line::styled(
+                    format!("  Read {count} lines."),
+                    Style::default().fg(self.colors.dim).add_modifier(Modifier::ITALIC),
+                ));
+                lines.push(Line::raw(String::new()));
+            }
+            ToolKind::Edit | ToolKind::Write => {
+                // Edit/Write: Render diff with colors if input_json contains old/new content
+                let diff_rendered = if let Some(json_str) = input_json {
+                    if let Ok(input) = serde_json::from_str::<serde_json::Value>(json_str) {
+                        // Try to extract old/new content for a diff
+                        // Case 1: write/create (whole file) - show as added content
+                        if let Some(file_text) = input.get("file_text").and_then(|v| v.as_str()) {
+                            Some(self.render_diff_text("", file_text))
+                        }
+                        // Case 2: edit (search/replace) - show old vs new diff
+                        else if let (Some(old), Some(new)) = (
+                            input.get("old_str").and_then(|v| v.as_str()),
+                            input.get("new_str").and_then(|v| v.as_str())
+                        ) {
+                            Some(self.render_diff_text(old, new))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(diff_lines) = diff_rendered {
+                    lines.extend(diff_lines);
+                } else {
+                    // Fallback to standard preview if no diff possible
+                    let preview_lines: Vec<&str> = output.lines().take(20).collect();
+                    for (i, line) in preview_lines.iter().enumerate() {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                format!("{:>4} ", i + 1),
+                                Style::default().fg(self.colors.dim),
+                            ),
+                            Span::styled(
+                                line.to_string(),
+                                Style::default().fg(self.colors.code_fg).bg(self.colors.code_bg),
+                            ),
+                        ]));
+                    }
+                    let total = output.lines().count();
+                    if total > 20 {
+                        lines.push(Line::styled(
+                            format!("  ... ({} more lines)", total - 20),
                             Style::default().fg(self.colors.dim),
-                        ),
-                        Span::styled(
-                            line.to_string(),
-                            Style::default().fg(self.colors.code_fg).bg(self.colors.code_bg),
-                        ),
-                    ]));
-                }
-                let total = output.lines().count();
-                if total > 20 {
-                    lines.push(Line::styled(
-                        format!("  ... ({} more lines)", total - 20),
-                        Style::default().fg(self.colors.dim),
-                    ));
+                        ));
+                    }
                 }
                 lines.push(Line::raw(String::new()));
             }
@@ -817,6 +863,31 @@ impl OutputWidgetBuilder<'_> {
                 lines.push(Line::raw(String::new()));
             }
         }
+    }
+
+    /// Render a unified diff view for edit/write operations.
+    fn render_diff_text(&self, old: &str, new: &str) -> Vec<Line<'static>> {
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let text_diff = TextDiff::from_lines(old, new);
+
+        for change in text_diff.iter_all_changes() {
+            let (sign, color, bg) = match change.tag() {
+                ChangeTag::Delete => ("-", self.colors.diff_del, self.colors.diff_removed_bg),
+                ChangeTag::Insert => ("+", self.colors.diff_add, self.colors.diff_added_bg),
+                ChangeTag::Equal => (" ", self.colors.dim, Color::Reset),
+            };
+
+            let text = change.as_str().unwrap_or("");
+            // Strip trailing newline for display.
+            let text = text.strip_suffix('\n').unwrap_or(text);
+
+            lines.push(Line::styled(
+                format!("{sign}{text}"),
+                Style::default().fg(color).bg(bg),
+            ));
+        }
+
+        lines
     }
 }
 
