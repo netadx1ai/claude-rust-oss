@@ -264,8 +264,14 @@ impl BashTool {
         let abort = ctx.abort_signal.clone();
 
         // Spawn readers for stdout/stderr.
-        let mut stdout_handle = child.stdout.take().expect("stdout piped");
-        let mut stderr_handle = child.stderr.take().expect("stderr piped");
+        let mut stdout_handle = match child.stdout.take() {
+            Some(h) => h,
+            None => return Ok(ToolResult::Error("Failed to capture stdout from command".into())),
+        };
+        let mut stderr_handle = match child.stderr.take() {
+            Some(h) => h,
+            None => return Ok(ToolResult::Error("Failed to capture stderr from command".into())),
+        };
 
         let stdout_task = tokio::spawn(async move {
             let mut buf = Vec::with_capacity(8192);

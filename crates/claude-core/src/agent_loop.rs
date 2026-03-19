@@ -120,6 +120,10 @@ pub struct AgentLoop {
     agent_spawner: Option<Arc<dyn claude_tools::agent::AgentSpawner>>,
     /// Channel for AskUserQuestion tool to request user input.
     user_question_tx: Option<tokio::sync::mpsc::UnboundedSender<claude_tools::UserQuestionRequest>>,
+    /// Persistent read-file state across all turns in the conversation.
+    read_file_state: Arc<RwLock<claude_tools::ReadFileState>>,
+    /// Persistent background tasks across all turns in the conversation.
+    background_tasks: Arc<RwLock<std::collections::HashMap<String, claude_tools::BackgroundTask>>>,
 }
 
 impl AgentLoop {
@@ -145,6 +149,8 @@ impl AgentLoop {
             tool_registry,
             agent_spawner: None,
             user_question_tx: None,
+            read_file_state: Arc::new(RwLock::new(claude_tools::ReadFileState::default())),
+            background_tasks: Arc::new(RwLock::new(std::collections::HashMap::new())),
         }
     }
 
@@ -624,8 +630,8 @@ impl AgentLoop {
             cwd: self.config.cwd.clone(),
             permission_checker: self.permission_checker.clone(),
             abort_signal: self.abort.clone(),
-            read_file_state: Arc::new(RwLock::new(claude_tools::ReadFileState::default())),
-            background_tasks: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            read_file_state: self.read_file_state.clone(),
+            background_tasks: self.background_tasks.clone(),
             session_id: self.config.session_id.clone(),
             os: self.config.os.clone(),
             shell: self.config.shell.clone(),

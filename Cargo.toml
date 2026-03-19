@@ -12,6 +12,7 @@ members = [
     "crates/claude-tui",
     "crates/claude-skills",
     "crates/claude-ui",
+    "crates/claude-tui-v2",
 ]
 
 [workspace.package]
@@ -88,6 +89,9 @@ similar = "2"
 pulldown-cmark = "0.12"
 arboard = "3"
 syntect = "5"
+taffy = "0.9"
+unicode-width = "0.2"
+fuzzy-matcher = "0.3"
 
 # Internal crates
 claude-core = { path = "crates/claude-core" }
@@ -99,3 +103,4 @@ claude-config = { path = "crates/claude-config" }
 claude-mcp = { path = "crates/claude-mcp" }
 claude-tui = { path = "crates/claude-tui" }
 claude-skills = { path = "crates/claude-skills" }
+claude-tui-v2 = { path = "crates/claude-tui-v2" }

@@ -37,6 +37,9 @@ lipo -create \
   "target/${TARGET_X86}/release/${BINARY}" \
   -output "${DIST}/${BINARY}"
 
+# ── re-sign (lipo invalidates the ad-hoc signature) ──────────────────────────
+codesign --force --sign - "${DIST}/${BINARY}"
+
 # ── verify ────────────────────────────────────────────────────────────────────
 echo ""
 echo "==> Binary info:"
@@ -52,5 +55,12 @@ ls -lh "${ARCHIVE}"
 
 # ── checksum ──────────────────────────────────────────────────────────────────
 shasum -a 256 "${ARCHIVE}" | tee "${ARCHIVE}.sha256"
+# ── install to PATH ──────────────────────────────────────────────────────────
+INSTALL_PATH="${HOME}/.cargo/bin/${BINARY}"
+cp "${DIST}/${BINARY}" "${INSTALL_PATH}"
+codesign --force --sign - "${INSTALL_PATH}"
+echo ""
+echo "==> Installed: ${INSTALL_PATH}"
+"${INSTALL_PATH}" --version
 echo ""
 echo "==> Done. Output: ${DIST}/"

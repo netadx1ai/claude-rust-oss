@@ -94,6 +94,13 @@ pub struct PromptBuildParams {
     /// When `false` a shorter bootstrap prompt is shown; when `true` the full
     /// read/write guidance is included.
     pub memory_file_exists: bool,
+    /// Available skill descriptions for the system prompt.
+    ///
+    /// Each entry is `(command_with_slash, description)`, e.g.
+    /// `("/commit".to_string(), "stage and commit changes")`.
+    /// When non-empty, a skill descriptions section is injected into the prompt
+    /// so the model knows what slash commands are available.
+    pub skill_descriptions: Vec<(String, String)>,
 }
 
 /// Assemble ALL sections of the system prompt in order.
@@ -131,7 +138,7 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
     }
 
     // 1b. Environment info
-    {
+    let model_display_name = {
         // Derive a display name from the model ID for the environment section.
         let model_id_str = params.model.as_str();
         let display_name = claude_config::models::lookup_model(model_id_str)
@@ -147,7 +154,13 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
             &display_name,
             model_id_str,
         )));
-    }
+        display_name
+    };
+
+    // 1c. Fast mode info — tells the model about /fast toggle
+    blocks.push(SystemPromptBlock::new(
+        sections::fast_mode_info_section(&model_display_name),
+    ));
 
     // 2. System instructions
     blocks.push(SystemPromptBlock::with_cache(
@@ -239,7 +252,16 @@ pub fn build_system_prompt(params: &PromptBuildParams) -> Vec<SystemPromptBlock>
         blocks.push(SystemPromptBlock::new(text.clone()));
     }
 
-    // 14. Git instructions (commit/PR workflow)
+    // 14. Skill descriptions — list available skills so the model knows what
+    //     slash commands exist and can suggest them.
+    if !params.skill_descriptions.is_empty() {
+        let skill_text = sections::skill_descriptions_section(&params.skill_descriptions);
+        if !skill_text.is_empty() {
+            blocks.push(SystemPromptBlock::new(skill_text));
+        }
+    }
+
+    // 15. Git instructions (commit/PR workflow)
     if params.include_git_instructions {
         let git_text = sections::git_instructions_section(
             params.git_co_author_line.as_deref(),
@@ -376,6 +398,7 @@ mod tests {
             fork_context: None,
             memory_dir: String::new(),
             memory_file_exists: false,
+            skill_descriptions: vec![],
         }
     }
 

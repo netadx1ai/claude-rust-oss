@@ -14,24 +14,8 @@ use ratatui::{
 
 use crate::theme::ThemeColors;
 
-/// Available slash commands with descriptions.
-const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("/compact",        "compact conversation to save context"),
-    ("/commit",         "stage and commit changes with ai message"),
-    ("/commit-push-pr", "commit, push, and open a pull request"),
-    ("/simplify",       "review changed code for quality and reuse"),
-    ("/batch",          "run a prompt on multiple files in batch"),
-    ("/loop",           "run a command on a recurring interval"),
-    ("/claude-api",     "help with claude api / anthropic sdk"),
-    ("/debug",          "diagnose and fix errors in the codebase"),
-    ("/insights",       "summarise key learnings from this session"),
-    ("/init-verifiers", "scaffold test and lint verification hooks"),
-    ("/help",           "show available commands and keybindings"),
-    ("/model",          "switch the active claude model"),
-    ("/theme",          "pick a colour theme"),
-    ("/config",         "open settings overlay"),
-    ("/quit",           "exit claude"),
-];
+/// Available slash commands with descriptions — sourced from [`crate::slash`].
+const SLASH_COMMANDS: &[(&str, &str)] = crate::slash::ALL_SLASH_COMMANDS;
 
 /// State for the autocomplete popup.
 #[derive(Debug, Clone)]

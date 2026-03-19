@@ -93,6 +93,11 @@ impl InputState {
         }
     }
 
+    /// Returns whether vim mode is enabled.
+    pub fn vim_mode(&self) -> bool {
+        self.vim_mode
+    }
+
     /// Enable or disable vim-mode keybindings.
     pub fn set_vim_mode(&mut self, enabled: bool) {
         self.vim_mode = enabled;
