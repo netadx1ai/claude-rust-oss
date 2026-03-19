@@ -306,7 +306,6 @@ impl ReadTool {
     }
 
     async fn read_pdf(&self, path: &Path, pages: &str) -> Result<ToolResult> {
-        // We return the raw PDF bytes as base64 for the model to process.
         let metadata = tokio::fs::metadata(path).await?;
         if metadata.len() > 50 * 1024 * 1024 {
             return Ok(ToolResult::Error(
@@ -314,6 +313,17 @@ impl ReadTool {
             ));
         }
 
+        // Try poppler-based page extraction if pages parameter is provided.
+        if !pages.is_empty() {
+            match extract_pdf_pages_with_poppler(path, pages).await {
+                Some(result) => return Ok(result),
+                None => {
+                    // Fall back to sending entire PDF if poppler unavailable
+                }
+            }
+        }
+
+        // Fallback: return the raw PDF bytes as base64 for the model to process.
         let data = tokio::fs::read(path).await?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
 
@@ -885,4 +895,98 @@ async fn is_binary_by_content(path: &Path) -> bool {
     let null_count = header.iter().filter(|&&b| b == 0x00).count();
     let threshold = n / 10;
     null_count > threshold
+}
+
+/// Extract PDF pages as images using poppler's pdftoppm utility.
+///
+/// Returns None if poppler is not available, so the caller can fall back.
+async fn extract_pdf_pages_with_poppler(pdf_path: &Path, pages: &str) -> Option<ToolResult> {
+    use crate::image_resize::resize_image_if_needed;
+
+    // Find pdftoppm binary.
+    let pdftoppm_path = which::which("pdftoppm").ok()?;
+
+    // Parse page range (e.g., "1-5" or "1,3,5" or "1-3,5,7-9").
+    let page_list = parse_page_ranges(pages).ok()?;
+
+    // Create a temp directory for output images.
+    let temp_dir = tempfile::tempdir().ok()?;
+    let output_prefix = temp_dir.path().join("page");
+
+    // Build pdftoppm command.
+    let mut cmd = tokio::process::Command::new(&pdftoppm_path);
+    cmd.arg("-jpeg") // Output as JPEG
+        .arg("-jpegopt")
+        .arg("quality=85")
+        .arg("-r")
+        .arg("150") // 150 DPI for reasonable quality/size balance
+        .arg("-f")
+        .arg(page_list.first()?.to_string())
+        .arg("-l")
+        .arg(page_list.last()?.to_string())
+        .arg(pdf_path)
+        .arg(&output_prefix);
+
+    let output = cmd.output().await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    // Collect generated images.
+    let mut image_blocks = Vec::new();
+    let mut page_texts = Vec::new();
+
+    for (i, page_num) in page_list.iter().enumerate() {
+        let image_path = temp_dir.path().join(format!("page-{}.jpg", page_num));
+        if image_path.exists() {
+            let data = tokio::fs::read(&image_path).await.ok()?;
+            
+            // Resize if needed for token budget.
+            let resized = resize_image_if_needed(&data, "image/jpeg");
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&resized);
+            
+            image_blocks.push(ContentBlock::Image {
+                source: ImageSource {
+                    media_type: "image/jpeg".to_string(),
+                    data: b64,
+                },
+            });
+            page_texts.push(format!("Page {}", page_num));
+        }
+    }
+
+    if image_blocks.is_empty() {
+        return None;
+    }
+
+    Some(ToolResult::Mixed(image_blocks))
+}
+
+/// Parse page range string into a list of page numbers.
+/// Supports: "1-5", "1,3,5", "1-3,5,7-9"
+fn parse_page_ranges(pages: &str) -> Result<Vec<u32>, String> {
+    let mut result = Vec::new();
+    
+    for part in pages.split(',') {
+        let part = part.trim();
+        if part.contains('-') {
+            let parts: Vec<&str> = part.split('-').collect();
+            if parts.len() != 2 {
+                return Err(format!("Invalid page range: {part}"));
+            }
+            let start: u32 = parts[0].parse().map_err(|_| format!("Invalid page number: {}", parts[0]))?;
+            let end: u32 = parts[1].parse().map_err(|_| format!("Invalid page number: {}", parts[1]))?;
+            if start > end {
+                return Err(format!("Invalid page range: {part} (start > end)"));
+            }
+            for i in start..=end {
+                result.push(i);
+            }
+        } else {
+            let num: u32 = part.parse().map_err(|_| format!("Invalid page number: {part}"))?;
+            result.push(num);
+        }
+    }
+    
+    Ok(result)
 }

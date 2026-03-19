@@ -83,10 +83,29 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
         claude_config::auth::AuthMethod::ApiKey => claude_api::ClientAuthMethod::ApiKey,
         _ => claude_api::ClientAuthMethod::Bearer,
     };
+
+    // Determine provider from environment variables
+    let provider = if let Ok(region) = std::env::var("AWS_BEDROCK_REGION") {
+        claude_api::Provider::Bedrock { region }
+    } else if let Ok(project_id) = std::env::var("GCP_VERTEX_PROJECT_ID") {
+        let location = std::env::var("GCP_VERTEX_LOCATION").unwrap_or_else(|_| "us-central1".to_string());
+        claude_api::Provider::Vertex { project_id, location }
+    } else {
+        claude_api::Provider::Anthropic
+    };
+
+    // Use provider's base URL if not explicitly set
+    let final_base_url = if EnvVars::api_base_url().is_some() || settings.api_base_url.is_some() {
+        base_url
+    } else {
+        provider.base_url()
+    };
+
     let api_client = Arc::new(AnthropicClient::new(ClientConfig {
         api_key: auth.token.clone(),
         auth_method,
-        base_url,
+        provider,
+        base_url: final_base_url,
         ..ClientConfig::default()
     }));
 
@@ -640,6 +659,7 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                 os: os_name.clone(),
                 shell: shell_name.clone(),
                 session_id: session_id.clone(),
+                effort_level: settings.effort_level.clone(),
             };
 
             // Build the AgentLoop for this turn.

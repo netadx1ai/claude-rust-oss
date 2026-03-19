@@ -1,0 +1,3 @@
+## Qwen Added Memories
+- clauderust TUI fixes: (1) Completed event was filtered in bridge, now forwards as AssistantDone; (2) Added 'i' key for input mode during tool execution; (3) Autocomplete Enter key + space after command; (4) Tool read shows line count only; (5) Tool edit/write shows colored diff; (6) 50ms delay before bridge abort ensures event flush
+- MCP Memorix server config: command=/Users/hoangiso/bin/memorix-proxy, args=[--port, 8420], located in ~/.claude/.mcp.json. Memorix provides memory/context via HTTP API at localhost:8420 with endpoints: GET /context (recall), POST /session (tracking). Uses PostgreSQL + embeddings for storage.

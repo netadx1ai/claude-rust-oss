@@ -60,6 +60,8 @@ pub struct AgentLoopConfig {
     pub shell: String,
     /// Session ID for tool context.
     pub session_id: String,
+    /// Effort level for thinking budget ("low", "medium", "high", "max").
+    pub effort_level: Option<String>,
 }
 
 /// The reason the agent loop exited.
@@ -289,6 +291,21 @@ impl AgentLoop {
                 })
                 .collect();
 
+            // Build thinking config from effort level setting.
+            // Maps effort levels to thinking budget tokens (JS parity).
+            let thinking = if let Some(ref effort) = self.config.effort_level {
+                let budget = match effort.to_lowercase().as_str() {
+                    "low" => 2000,
+                    "med" | "medium" => 5000,
+                    "high" => 10000,
+                    "max" => 20000,
+                    _ => 5000, // default to medium
+                };
+                Some(claude_api::ThinkingConfig::enabled(budget))
+            } else {
+                None
+            };
+
             let request = MessagesRequest {
                 model: self.config.model.clone(),
                 messages: api_messages,
@@ -298,7 +315,7 @@ impl AgentLoop {
                 temperature: None,
                 top_p: None,
                 stop_sequences: Vec::new(),
-                thinking: None,
+                thinking,
                 metadata: None,
             };
 
