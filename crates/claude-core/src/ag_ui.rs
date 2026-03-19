@@ -653,6 +653,7 @@ async fn run_real_agent(
         os: state.os.clone(),
         shell: state.shell.clone(),
         session_id: thread_id.to_string(),
+        effort_level: None, // AG-UI doesn't use effort level
     };
 
     // Create the agent loop.

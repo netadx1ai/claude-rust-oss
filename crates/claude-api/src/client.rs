@@ -57,6 +57,50 @@ pub enum ClientAuthMethod {
     Bearer,
 }
 
+/// The API provider for Claude models.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Provider {
+    /// Anthropic API (default) — api.anthropic.com
+    #[default]
+    Anthropic,
+    /// AWS Bedrock — bedrock-runtime.{region}.amazonaws.com
+    Bedrock {
+        /// AWS region (e.g., "us-east-1", "us-west-2")
+        region: String,
+    },
+    /// Google Vertex AI — {region}-aiplatform.googleapis.com
+    Vertex {
+        /// GCP project ID
+        project_id: String,
+        /// GCP region (e.g., "us-central1", "europe-west1")
+        location: String,
+    },
+}
+
+impl Provider {
+    /// Get the base URL for this provider.
+    pub fn base_url(&self) -> String {
+        match self {
+            Provider::Anthropic => "https://api.anthropic.com".to_string(),
+            Provider::Bedrock { region } => {
+                format!("https://bedrock-runtime.{region}.amazonaws.com")
+            }
+            Provider::Vertex { project_id, location } => {
+                format!("https://{location}-aiplatform.googleapis.com/v1/projects/{project_id}/locations/{location}")
+            }
+        }
+    }
+
+    /// Get the model path prefix for this provider.
+    pub fn model_prefix(&self) -> &'static str {
+        match self {
+            Provider::Anthropic => "",
+            Provider::Bedrock { .. } => "bedrock/inference-profile/",
+            Provider::Vertex { .. } => "publishers/google/models",
+        }
+    }
+}
+
 /// Configuration for the Anthropic API client.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -64,7 +108,9 @@ pub struct ClientConfig {
     pub api_key: String,
     /// How to send the credential in HTTP headers.
     pub auth_method: ClientAuthMethod,
-    /// The base URL for the API (default: <https://api.anthropic.com>).
+    /// The API provider (Anthropic, Bedrock, or Vertex).
+    pub provider: Provider,
+    /// The base URL for the API (default: depends on provider).
     pub base_url: String,
     /// The API version header value.
     pub api_version: String,
@@ -77,7 +123,8 @@ impl Default for ClientConfig {
         Self {
             api_key: String::new(),
             auth_method: ClientAuthMethod::default(),
-            base_url: "https://api.anthropic.com".to_string(),
+            provider: Provider::default(),
+            base_url: Provider::default().base_url(),
             api_version: "2023-06-01".to_string(),
             betas: Vec::new(),
         }

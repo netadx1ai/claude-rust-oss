@@ -221,9 +221,10 @@ impl BashTool {
         cwd: &PathBuf,
         disable_sandbox: bool,
         shell: &str,
+        denied_paths: &[String],
     ) -> tokio::process::Command {
         if cfg!(target_os = "macos") && !disable_sandbox {
-            let profile = generate_seatbelt_profile(cwd);
+            let profile = generate_seatbelt_profile_with_denies(cwd, denied_paths);
             let mut cmd = tokio::process::Command::new("sandbox-exec");
             cmd.arg("-p")
                 .arg(&profile)
@@ -257,7 +258,7 @@ impl BashTool {
     ) -> Result<ToolResult> {
         let shell = ctx.resolve_shell();
         let use_token_saver = ctx.token_saver;
-        let mut cmd = self.build_command(command, &cwd, disable_sandbox, &shell);
+        let mut cmd = self.build_command(command, &cwd, disable_sandbox, &shell, &ctx.denied_path_patterns);
         let mut child = cmd.spawn()?;
 
         let timeout_duration = std::time::Duration::from_millis(timeout_ms);
@@ -606,6 +607,26 @@ impl Default for SandboxOptions {
 /// - Allows mach-lookup (required for many macOS system services)
 fn generate_seatbelt_profile(cwd: &PathBuf) -> String {
     generate_seatbelt_profile_with_options(cwd, &SandboxOptions::default())
+}
+
+/// Generate a macOS sandbox-exec seatbelt profile with denied path patterns.
+///
+/// This variant adds explicit deny rules for sensitive paths from permission rules.
+fn generate_seatbelt_profile_with_denies(cwd: &PathBuf, denied_paths: &[String]) -> String {
+    let mut profile = generate_seatbelt_profile_with_options(cwd, &SandboxOptions::default());
+    
+    // Add deny rules for sensitive paths from permission configuration.
+    if !denied_paths.is_empty() {
+        profile.push_str("\n; Denied paths from permission rules\n");
+        for denied in denied_paths {
+            // Convert glob patterns to sandbox-exec subpath patterns
+            let pattern = denied.replace('*', "/*");
+            profile.push_str(&format!("(deny file-read* (subpath \"{pattern}\"))\n"));
+            profile.push_str(&format!("(deny file-write* (subpath \"{pattern}\"))\n"));
+        }
+    }
+    
+    profile
 }
 
 fn generate_seatbelt_profile_with_options(cwd: &PathBuf, opts: &SandboxOptions) -> String {

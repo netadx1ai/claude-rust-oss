@@ -23,7 +23,7 @@ pub mod usage;
 mod tests;
 
 // Re-export key types at crate root for convenience.
-pub use client::{AnthropicClient, ClientAuthMethod};
+pub use client::{AnthropicClient, ClientAuthMethod, ClientConfig, Provider};
 pub use error::{ApiError, ApiErrorKind, ConnectionError};
 pub use request::{MessagesRequest, MessagesRequestBuilder, ThinkingConfig, ToolDefinition};
 pub use retry::{RetryConfig, RetryWrapper};

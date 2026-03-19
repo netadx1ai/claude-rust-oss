@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.14.0] - 2026-03-20
+
+### Added
+- **api**: AWS Bedrock provider support (`AWS_BEDROCK_REGION` env var)
+- **api**: Google Vertex provider support (`GCP_VERTEX_PROJECT_ID`, `GCP_VERTEX_LOCATION` env vars)
+- **tools**: PDF page extraction with poppler (`pdftoppm`) - extracts pages as images
+- **tools**: Bash sandbox config from permission deny rules (macOS seatbelt)
+- **tui**: `/rewind` command - restore conversation to previous state by index
+- **tui**: `/branch [name]` command - fork conversation at current point
+
+### Changed
+- **tools**: Tool dispatch now uses consecutive grouping (JS qbY algorithm) - preserves interleaving of concurrent/sequential tools
+- **core**: `/effort` setting now maps to thinking budget tokens (low=2k, med=5k, high=10k, max=20k)
+
+### Fixed
+- **tools**: Bash sandbox now respects permission deny path patterns
+- **tui**: Conversation branching now properly saves forked sessions
+
+### Removed
+- **tui-v2**: Removed incomplete experimental Dioxus rewrite (kept stable ratatui TUI)
+
 ## [0.13.0] - 2026-03-20
 
 ### Added
