@@ -2641,20 +2641,16 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         }
 
         // Thinking/waiting status with heartbeat animation (shows when working).
-        if let Some(ref thinking_status) = self.output.get_thinking_status() {
-            let thinking_widget = crate::bottom_panel::ThinkingStatusWidget::new(
-                match thinking_status {
-                    crate::output::ThinkingStatus::Waiting { .. } => "Waiting for response...",
-                    crate::output::ThinkingStatus::Thinking { text, .. } => text,
-                },
-                match thinking_status {
-                    crate::output::ThinkingStatus::Waiting { spinner_frame } => *spinner_frame,
-                    crate::output::ThinkingStatus::Thinking { spinner_frame, .. } => *spinner_frame,
-                },
-                &self.colors,
-            );
-            frame.render_widget(thinking_widget, layout.thinking_status);
-        }
+        let thinking_text = self.output.get_thinking_status();
+        let spinner_frame = self.output.get_spinner_frame();
+        let quote_index = self.output.get_quote_index();
+        let thinking_widget = crate::bottom_panel::ThinkingStatusWidget::new(
+            thinking_text,
+            spinner_frame,
+            quote_index,
+            &self.colors,
+        );
+        frame.render_widget(thinking_widget, layout.thinking_status);
 
         // Session separator.
         let session_widget = crate::bottom_panel::SessionSeparatorWidget::new(

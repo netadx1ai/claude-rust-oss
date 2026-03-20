@@ -15,7 +15,7 @@ use crate::theme::ThemeColors;
 
 // ── Thinking Status with Heartbeat Animation ────────────────────────────────────
 
-/// Slow heartbeat spinner frames (8 frames for smooth, slow animation).
+/// Slow heartbeat spinner frames (8 frames for very slow, calm animation).
 pub const HEARTBEAT_FRAMES: &[char] = &[
     '⠸', // ⠸
     '⠴', // ⠴
@@ -27,10 +27,23 @@ pub const HEARTBEAT_FRAMES: &[char] = &[
     '⠙', // ⠙
 ];
 
+/// Rolling quotes/thoughts to show while waiting.
+pub const WAITING_QUOTES: &[&str] = &[
+    "Reading your message...",
+    "Thinking about this...",
+    "Let me consider...",
+    "Processing...",
+    "One moment...",
+    "Gathering thoughts...",
+    "Analyzing...",
+    "Working on it...",
+];
+
 /// Thinking status widget with slow heartbeat animation.
 pub struct ThinkingStatusWidget<'a> {
-    text: &'a str,
+    text: Option<&'a str>,
     spinner_frame: usize,
+    quote_index: usize,
     colors: &'a ThemeColors,
 }
 
@@ -41,7 +54,13 @@ impl Widget for ThinkingStatusWidget<'_> {
             .copied()
             .unwrap_or(HEARTBEAT_FRAMES[0]);
         
-        let content = format!(" {} {}", spinner_char, self.text);
+        // Show quote if no thinking text, otherwise show thinking text
+        let content = if let Some(text) = self.text {
+            format!(" {} {}", spinner_char, text)
+        } else {
+            let quote = WAITING_QUOTES.get(self.quote_index).unwrap_or(&WAITING_QUOTES[0]);
+            format!(" {} \"{}\"", spinner_char, quote)
+        };
         
         let paragraph = Paragraph::new(Line::from(vec![
             Span::styled(
@@ -56,8 +75,8 @@ impl Widget for ThinkingStatusWidget<'_> {
 }
 
 impl<'a> ThinkingStatusWidget<'a> {
-    pub fn new(text: &'a str, spinner_frame: usize, colors: &'a ThemeColors) -> Self {
-        Self { text, spinner_frame, colors }
+    pub fn new(text: Option<&'a str>, spinner_frame: usize, quote_index: usize, colors: &'a ThemeColors) -> Self {
+        Self { text, spinner_frame, quote_index, colors }
     }
 }
 

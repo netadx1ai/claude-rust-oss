@@ -246,20 +246,6 @@ pub enum Message {
     },
 }
 
-/// Thinking/waiting status for display above input.
-#[derive(Debug, Clone)]
-pub enum ThinkingStatus {
-    /// Waiting for initial response.
-    Waiting {
-        spinner_frame: usize,
-    },
-    /// Thinking with text roll animation.
-    Thinking {
-        text: String,
-        spinner_frame: usize,
-    },
-}
-
 /// State for the output area.
 #[derive(Debug)]
 pub struct OutputState {
@@ -270,6 +256,8 @@ pub struct OutputState {
     streaming_buf: String,
     /// Current spinner frame for animations.
     spinner_frame: usize,
+    /// Current quote index for waiting messages.
+    quote_index: usize,
     /// Cached rendered lines — invalidated when `dirty` is true.
     line_cache: Vec<Line<'static>>,
     /// Viewport width used for the cached visual line count.
@@ -292,6 +280,7 @@ impl OutputState {
             messages: Vec::new(),
             streaming_buf: String::new(),
             spinner_frame: 0,
+            quote_index: 0,
             line_cache: Vec::new(),
             cached_width: 0,
             dirty: true,
@@ -308,6 +297,16 @@ impl OutputState {
     /// Check if any work is in progress.
     pub fn is_working(&self) -> bool {
         self.is_working
+    }
+
+    /// Get current quote index for waiting status.
+    pub fn get_quote_index(&self) -> usize {
+        self.quote_index
+    }
+
+    /// Get current spinner frame for animation.
+    pub fn get_spinner_frame(&self) -> usize {
+        self.spinner_frame
     }
 
     /// Whether the line cache needs rebuilding.
@@ -332,48 +331,49 @@ impl OutputState {
     }
 
     /// Advance thinking progress animation (text roll + spinner).
+    /// Animation is intentionally slow for a calm, professional feel.
     pub fn tick_thinking(&mut self) {
         let mut found = false;
         for msg in &mut self.messages {
             if let Message::ThinkingProgress { text, roll_index, spinner_frame } = msg {
-                // Advance spinner slowly (heartbeat pace - every 3 ticks)
+                // Advance spinner very slowly (every 10 ticks for calm pace)
                 *spinner_frame = (*spinner_frame + 1) % crate::bottom_panel::HEARTBEAT_FRAMES.len();
                 // Advance text roll - show more characters each tick
                 let text_len = text.len();
                 if *roll_index < text_len {
-                    // Roll in ~20 chars per tick for smooth effect
-                    *roll_index = (*roll_index + 20).min(text_len);
+                    // Roll in ~10 chars per tick for smooth effect
+                    *roll_index = (*roll_index + 10).min(text_len);
                 }
                 found = true;
             }
         }
-        // Always advance spinner_frame for waiting status (slow heartbeat)
+        // Always advance spinner_frame for waiting status (very slow - every 10 ticks)
         self.spinner_frame = (self.spinner_frame + 1) % crate::bottom_panel::HEARTBEAT_FRAMES.len();
+        // Advance quote index slowly (every 20 ticks, ~1.5 seconds at 15 FPS)
+        if self.spinner_frame == 0 {
+            self.quote_index = (self.quote_index + 1) % crate::bottom_panel::WAITING_QUOTES.len();
+        }
         if found {
             self.dirty = true;
         }
     }
 
     /// Get the current thinking/waiting status for display above input.
-    /// Returns Some if work is in progress, None otherwise.
-    pub fn get_thinking_status(&self) -> Option<ThinkingStatus> {
+    /// Returns Some(thinking_text) if thinking content exists, None for quote mode.
+    pub fn get_thinking_status(&self) -> Option<&str> {
         if !self.is_working {
             return None;
         }
         
         // Check if the last message is ThinkingProgress
-        if let Some(Message::ThinkingProgress { text, roll_index, spinner_frame }) = self.messages.last() {
+        if let Some(Message::ThinkingProgress { text, roll_index, .. }) = self.messages.last() {
             let visible_text = text.chars().take(*roll_index).collect::<String>();
-            Some(ThinkingStatus::Thinking { 
-                text: visible_text,
-                spinner_frame: *spinner_frame,
-            })
-        } else {
-            // Show waiting indicator while working but no thinking content yet
-            Some(ThinkingStatus::Waiting { 
-                spinner_frame: self.spinner_frame,
-            })
+            if !visible_text.is_empty() {
+                return Some(Box::leak(visible_text.into_boxed_str()));
+            }
         }
+        // Return None to use quote mode
+        None
     }
 
     /// Clear all messages and reset position.
@@ -1398,57 +1398,4 @@ fn render_table(rows: &[Vec<String>], lines: &mut Vec<Line<'static>>, colors: &T
     }
 
     lines.push(Line::raw(String::new()));
-}
-
-// ── Thinking Status Widget ─────────────────────────────────────────────────
-
-/// Widget that renders the thinking/waiting status above the input area.
-pub struct ThinkingStatusWidget<'a> {
-    status: &'a ThinkingStatus,
-    colors: ThemeColors,
-}
-
-impl Widget for ThinkingStatusWidget<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let content = match self.status {
-            ThinkingStatus::Waiting { spinner_frame } => {
-                let spinner_char = SPINNER_FRAMES
-                    .get(*spinner_frame)
-                    .copied()
-                    .unwrap_or(SPINNER_FRAMES[0]);
-                format!("{spinner_char} Waiting for response...")
-            }
-            ThinkingStatus::Thinking { text, spinner_frame } => {
-                let spinner_char = SPINNER_FRAMES
-                    .get(*spinner_frame)
-                    .copied()
-                    .unwrap_or(SPINNER_FRAMES[0]);
-                let dot_count = (*spinner_frame % 4) as usize;
-                let dots = ".".repeat(dot_count);
-                // Show first 80 chars of thinking text
-                let preview: String = text.chars().take(80).collect();
-                format!("{spinner_char} Thinking{dots} {preview}")
-            }
-        };
-
-        let paragraph = Paragraph::new(Line::from(vec![
-            Span::styled(
-                content,
-                Style::default()
-                    .fg(self.colors.spinner)
-                    .add_modifier(Modifier::ITALIC),
-            ),
-        ]));
-        paragraph.render(area, buf);
-    }
-}
-
-impl ThinkingStatus {
-    /// Create a widget for rendering.
-    pub fn widget(&self, colors: &ThemeColors) -> ThinkingStatusWidget<'_> {
-        ThinkingStatusWidget {
-            status: self,
-            colors: colors.clone(),
-        }
-    }
 }
