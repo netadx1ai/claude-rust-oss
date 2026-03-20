@@ -49,6 +49,10 @@ impl Tool for SendMessageTool {
                 "message": {
                     "type": "string",
                     "description": "The message content"
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Optional short summary of the message (5-10 words)"
                 }
             }
         })
@@ -69,11 +73,12 @@ impl Tool for SendMessageTool {
     async fn execute(&self, input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
         let to = input["to"].as_str().unwrap_or("").trim().to_string();
         let message = input["message"].as_str().unwrap_or("").to_string();
+        let summary = input.get("summary").and_then(|v| v.as_str()).map(String::from);
 
         // Send message via SubagentManager
         if let Some(ref subagent_mgr) = ctx.subagent_manager {
             let from = ctx.session_id.clone();
-            subagent_mgr.send_message(&from, &to, &message).await?;
+            subagent_mgr.send_message(&from, &to, &message, summary.as_deref()).await?;
 
             Ok(ToolResult::Text(format!(
                 "Message queued for '{}'",
@@ -155,7 +160,13 @@ impl Tool for ReadMessagesTool {
                     let from = &m.from;
                     let ts = m.timestamp.format("%Y-%m-%d %H:%M:%S UTC");
                     let msg = &m.message;
-                    format!("[{ts}] from={from}\n{msg}")
+                    let summary = m.summary.as_deref().unwrap_or("");
+                    let summary_display = if !summary.is_empty() {
+                        format!(" [{}] ", summary)
+                    } else {
+                        String::new()
+                    };
+                    format!("[{ts}] from={from}{summary_display}\n{msg}")
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n---\n\n");

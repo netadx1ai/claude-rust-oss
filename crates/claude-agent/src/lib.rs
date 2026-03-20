@@ -1,4 +1,4 @@
-//! Sub-agent spawning and management - simplified.
+//! Sub-agent spawning and management.
 //!
 //! Core features:
 //! - Spawn background agents with worktree isolation
@@ -12,15 +12,22 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Notify};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-/// Agent kind - simplified to essential types.
+/// Agent kind.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SubagentKind {
+    /// General-purpose agent with full toolset.
     General,
+    /// Exploration agent (read-only tools).
+    Explore,
+    /// Planning agent (produces structured plans).
+    Plan,
+    /// Background agent (async execution).
     Background,
+    /// Teammate agent (swarm member with messaging).
     Teammate,
 }
 
@@ -31,23 +38,42 @@ impl SubagentKind {
                 "Bash", "Read", "Edit", "Write", "Glob", "Grep",
                 "SendMessage", "ReadMessages",
             ],
+            Self::Explore => vec![
+                "Read", "Glob", "Grep", "Bash",
+            ],
+            Self::Plan => vec![
+                "Read", "Glob", "Grep", "Bash", "TodoWrite",
+            ],
             Self::Background => vec![
                 "Bash", "Read", "Edit", "Write", "Glob", "Grep",
             ],
         }
     }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::General => "General-purpose agent",
+            Self::Explore => "Exploration agent (read-only)",
+            Self::Plan => "Planning agent",
+            Self::Background => "Background agent",
+            Self::Teammate => "Teammate agent (swarm)",
+        }
+    }
 }
 
-/// Simplified agent config.
+/// Agent config.
 #[derive(Debug, Clone)]
 pub struct SubagentConfig {
     pub kind: SubagentKind,
     pub prompt: String,
     pub cwd: PathBuf,
+    pub model: Option<String>,
     pub use_worktree: bool,
+    pub max_turns: u32,
     pub agent_id: String,
     pub name: Option<String>,
     pub team_name: Option<String>,
+    pub mode: Option<String>,
     pub run_in_background: bool,
 }
 
@@ -57,16 +83,19 @@ impl Default for SubagentConfig {
             kind: SubagentKind::General,
             prompt: String::new(),
             cwd: std::env::current_dir().unwrap_or_default(),
+            model: None,
             use_worktree: false,
+            max_turns: 0,
             agent_id: Uuid::new_v4().to_string(),
             name: None,
             team_name: None,
+            mode: None,
             run_in_background: false,
         }
     }
 }
 
-/// Agent status - simplified.
+/// Agent status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentStatus {
     Running,
@@ -75,7 +104,7 @@ pub enum AgentStatus {
     Cancelled,
 }
 
-/// Agent handle - simplified.
+/// Agent handle.
 #[derive(Debug, Clone)]
 pub struct AgentHandle {
     pub id: String,
@@ -84,6 +113,7 @@ pub struct AgentHandle {
     pub worktree_path: Option<PathBuf>,
     pub status: AgentStatus,
     pub output: Arc<RwLock<String>>,
+    pub task_handle: Option<Arc<Notify>>,
     pub name: Option<String>,
     pub team_name: Option<String>,
     pub started_at: DateTime<Utc>,
@@ -160,6 +190,7 @@ pub struct AgentMessage {
     pub from: String,
     pub to: String,
     pub message: String,
+    pub summary: Option<String>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -193,6 +224,7 @@ impl SubagentManager {
 
         let effective_cwd = worktree_path.as_ref().unwrap_or(&config.cwd).clone();
         let output = Arc::new(RwLock::new(String::new()));
+        let notify = Arc::new(Notify::new());
         let started_at = Utc::now();
 
         let handle = AgentHandle {
@@ -202,6 +234,7 @@ impl SubagentManager {
             worktree_path: worktree_path.clone(),
             status: AgentStatus::Running,
             output: output.clone(),
+            task_handle: Some(notify.clone()),
             name: config.name.clone(),
             team_name: config.team_name.clone(),
             started_at,
@@ -229,7 +262,7 @@ impl SubagentManager {
 
         // Spawn background task.
         if config.run_in_background || config.kind == SubagentKind::Background {
-            self.spawn_background_task(agent_id, worktree_path, config.team_name, output);
+            self.spawn_background_task(agent_id, worktree_path, config.team_name, output, notify);
         }
 
         Ok(handle)
@@ -241,6 +274,7 @@ impl SubagentManager {
         worktree: Option<PathBuf>,
         team_name: Option<String>,
         output: Arc<RwLock<String>>,
+        notify: Arc<Notify>,
     ) {
         let agents = self.agents.clone();
         let teams = self.teams.clone();
@@ -274,6 +308,9 @@ impl SubagentManager {
             // Write output.
             let mut out = output.write().await;
             out.push_str("Agent completed\n");
+
+            // Notify waiters.
+            notify.notify_waiters();
         });
     }
 
@@ -281,11 +318,12 @@ impl SubagentManager {
         self.agents.read().await.get(agent_id).cloned()
     }
 
-    pub async fn send_message(&self, from: &str, to: &str, message: &str) -> Result<()> {
+    pub async fn send_message(&self, from: &str, to: &str, message: &str, summary: Option<&str>) -> Result<()> {
         let msg = AgentMessage {
             from: from.to_string(),
             to: to.to_string(),
             message: message.to_string(),
+            summary: summary.map(String::from),
             timestamp: Utc::now(),
         };
         self.messages.write().await.entry(to.to_string()).or_default().push(msg);
@@ -387,10 +425,13 @@ mod tests {
             kind: SubagentKind::Background,
             prompt: "test".to_string(),
             cwd: std::env::current_dir().unwrap(),
+            model: None,
             use_worktree: false,
+            max_turns: 0,
             agent_id: "test-1".to_string(),
             name: None,
             team_name: None,
+            mode: None,
             run_in_background: true,
         };
 
@@ -402,11 +443,12 @@ mod tests {
     #[tokio::test]
     async fn test_message_passing() {
         let mgr = SubagentManager::new();
-        mgr.send_message("agent-1", "agent-2", "hello").await.unwrap();
+        mgr.send_message("agent-1", "agent-2", "hello", Some("greeting")).await.unwrap();
 
         let msgs = mgr.read_messages("agent-2", false).await;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].message, "hello");
+        assert_eq!(msgs[0].summary, Some("greeting".to_string()));
     }
 
     #[tokio::test]
@@ -419,10 +461,13 @@ mod tests {
                 kind: SubagentKind::Background,
                 prompt: format!("task-{}", i),
                 cwd: std::env::current_dir().unwrap(),
+                model: None,
                 use_worktree: false,
+                max_turns: 0,
                 agent_id: format!("agent-{}", i),
                 name: Some(format!("worker-{}", i)),
                 team_name: Some(team.to_string()),
+                mode: None,
                 run_in_background: true,
             };
             mgr.spawn(config).await.unwrap();

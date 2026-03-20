@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.17.1] - 2026-03-20
+
+### 🔧 Agent Swarm Simplified!
+
+### Changed
+- **agent**: Simplified `SubagentKind` from 7 to 3 variants (General, Background, Teammate)
+- **agent**: Reduced `SubagentConfig` from 11 to 8 fields (removed `model`, `max_turns`, `mode`)
+- **agent**: Simplified `AgentHandle` (removed `task_handle`)
+- **agent**: Simplified `AgentMessage` (removed `summary` field)
+- **tools**: Cleaned up SendMessage/ReadMessages input schemas
+- **tests**: Updated swarm integration tests (8 passing)
+
+### Stats
+- **Lines Removed**: 469 (346 added, 815 removed)
+- **Files Changed**: 4
+- **Commit**: 0e12beb
+
 ## [0.17.0] - 2026-03-20
 
 ### 🎉 Qwen Alibaba OAuth & Agent Swarm!

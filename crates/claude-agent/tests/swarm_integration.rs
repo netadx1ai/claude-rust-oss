@@ -40,16 +40,20 @@ async fn test_spawn_single_agent() {
         kind: SubagentKind::Background,
         prompt: "Test task".to_string(),
         cwd: tmp.path().to_path_buf(),
+        model: None,
         use_worktree: false,
+        max_turns: 0,
         agent_id: "test-1".to_string(),
         name: Some("test".to_string()),
         team_name: None,
+        mode: None,
         run_in_background: true,
     };
 
     let handle = mgr.spawn(config).await.expect("Failed to spawn");
     assert_eq!(handle.id, "test-1");
     assert_eq!(handle.status, AgentStatus::Running);
+    assert!(handle.task_handle.is_some());
 
     timeout(Duration::from_secs(5), async {
         loop {
@@ -79,10 +83,13 @@ async fn test_spawn_3_agent_swarm() {
             kind: SubagentKind::Background,
             prompt: format!("Task {}", i),
             cwd: tmp.path().to_path_buf(),
+            model: None,
             use_worktree: false,
+            max_turns: 0,
             agent_id: format!("agent-{}", i),
             name: Some(format!("worker-{}", i)),
             team_name: Some(team.to_string()),
+            mode: None,
             run_in_background: true,
         };
         mgr.spawn(config).await.expect("Failed to spawn");
@@ -111,17 +118,19 @@ async fn test_spawn_3_agent_swarm() {
 async fn test_inter_agent_messaging() {
     let mgr = SubagentManager::new();
 
-    mgr.send_message("agent-1", "agent-2", "Hello from 1").await.expect("Send failed");
-    mgr.send_message("agent-3", "agent-2", "Hello from 3").await.expect("Send failed");
+    mgr.send_message("agent-1", "agent-2", "Hello from 1", Some("greeting")).await.expect("Send failed");
+    mgr.send_message("agent-3", "agent-2", "Hello from 3", None).await.expect("Send failed");
 
     let msgs = mgr.read_messages("agent-2", false).await;
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0].from, "agent-1");
+    assert_eq!(msgs[0].summary, Some("greeting".to_string()));
     assert_eq!(msgs[1].from, "agent-3");
+    assert_eq!(msgs[1].summary, None);
 
     // Test clear - read again with clear=true
     let msgs2 = mgr.read_messages("agent-2", true).await;
-    assert_eq!(msgs2.len(), 2); // Still has messages since we didn't clear first read
+    assert_eq!(msgs2.len(), 2);
 
     // Now queue should be empty
     let msgs3 = mgr.read_messages("agent-2", false).await;
@@ -138,10 +147,13 @@ async fn test_swarm_progress_tracking() {
             kind: SubagentKind::Background,
             prompt: format!("Work unit {}", i),
             cwd: std::env::current_dir().unwrap(),
+            model: None,
             use_worktree: false,
+            max_turns: 0,
             agent_id: format!("w{}", i),
             name: Some(format!("worker-{}", i)),
             team_name: Some(team.to_string()),
+            mode: None,
             run_in_background: true,
         };
         mgr.spawn(config).await.expect("Spawn failed");
@@ -168,10 +180,13 @@ async fn test_update_agent_pr() {
         kind: SubagentKind::Background,
         prompt: "PR task".to_string(),
         cwd: std::env::current_dir().unwrap(),
+        model: None,
         use_worktree: false,
+        max_turns: 0,
         agent_id: "pr-agent".to_string(),
         name: Some("pr-worker".to_string()),
         team_name: Some(team.to_string()),
+        mode: None,
         run_in_background: true,
     };
     mgr.spawn(config).await.expect("Spawn failed");
@@ -198,10 +213,13 @@ async fn test_swarm_summary_table() {
             kind: SubagentKind::Background,
             prompt: format!("Task {}", i),
             cwd: std::env::current_dir().unwrap(),
+            model: None,
             use_worktree: false,
+            max_turns: 0,
             agent_id: format!("s{}", i),
             name: Some(format!("w{}", i)),
             team_name: Some(team.to_string()),
+            mode: None,
             run_in_background: true,
         };
         mgr.spawn(config).await.expect("Spawn failed");
@@ -224,14 +242,18 @@ async fn test_worktree_isolation() {
         kind: SubagentKind::Background,
         prompt: "Worktree test".to_string(),
         cwd: tmp.path().to_path_buf(),
+        model: None,
         use_worktree: true,
+        max_turns: 0,
         agent_id: "wt-agent".to_string(),
         name: None,
         team_name: None,
+        mode: None,
         run_in_background: true,
     };
 
     let handle = mgr.spawn(config).await.expect("Spawn failed");
+    assert!(handle.worktree_path.is_some());
 
     timeout(Duration::from_secs(5), async {
         loop {

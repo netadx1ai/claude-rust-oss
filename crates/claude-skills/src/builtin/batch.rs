@@ -304,10 +304,13 @@ pub async fn execute_batch_swarm(
             kind: claude_agent::SubagentKind::Teammate,
             prompt: worker_prompt,
             cwd: cwd.to_path_buf(),
+            model: None,
             use_worktree: true,
+            max_turns: 0,
             agent_id: agent_id.clone(),
             name: Some(format!("worker-{}", i)),
             team_name: Some(team_name.clone()),
+            mode: None,
             run_in_background: true,
         };
 
