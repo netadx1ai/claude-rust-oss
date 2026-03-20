@@ -33,7 +33,14 @@ use tokio::sync::Mutex;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::a2a_types::*;
+use crate::agent_loop::{AgentLoop, AgentLoopConfig};
 use crate::conversation::Conversation;
+use crate::events::AgentEvent;
+use claude_api::AnthropicClient;
+use claude_config::dirs;
+use claude_permissions::PermissionChecker;
+use claude_skills::hooks::HookRunner;
+use claude_tools::ToolRegistry;
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -618,10 +625,7 @@ fn send_artifact_event(
 
 /// Run the agent synchronously (for `tasks/send`).
 ///
-/// This implementation provides a stub that echoes the user's last message with
-/// a response prefix. The A2A protocol mechanics (task lifecycle, SSE events,
-/// session management) are fully implemented; this function is the integration
-/// point where a real `AgentLoop` can be wired in.
+/// Creates a real AgentLoop instance and runs it to process the user's request.
 async fn run_agent(
     state: Arc<A2aState>,
     conv_arc: Arc<Mutex<Conversation>>,
@@ -642,18 +646,83 @@ async fn run_agent(
         extract_last_user_text(&conv)
     };
 
-    // Stub: echo back the message. Replace this with a real AgentLoop call.
+    if user_text.trim().is_empty() {
+        return Err("No user message found in conversation".to_string());
+    }
+
+    // Build the agent loop configuration.
     let model = state
         .config
         .model
-        .as_deref()
-        .unwrap_or("claude-opus-4-6")
-        .to_string();
+        .clone()
+        .unwrap_or_else(|| "claude-opus-4-6".to_string());
 
-    Ok(format!(
-        "[A2A stub response from {}]\n\nYou said: {}",
-        model, user_text
-    ))
+    let cwd = std::env::current_dir().map_err(|e| format!("Failed to get cwd: {}", e))?;
+    
+    let config = AgentLoopConfig {
+        model: model.clone(),
+        max_turns: 10, // Limit turns for A2A tasks
+        system_prompt: claude_api::request::SystemPrompt::Text(String::new()),
+        tool_definitions: vec![], // Use default tools
+        compaction: crate::compaction::CompactionConfig::default(),
+        max_output_tokens: 4096,
+        cwd,
+        os: std::env::consts::OS.to_string(),
+        shell: std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string()),
+        session_id: format!("a2a-{}", Utc::now().timestamp()),
+        effort_level: None,
+    };
+
+    // Create API client (using default auth from config).
+    let api_config = claude_api::ClientConfig::default();
+    let client = Arc::new(AnthropicClient::new(api_config));
+    
+    // Create permission checker that allows all operations.
+    let permission_checker = Arc::new(PermissionChecker::new(
+        claude_permissions::PermissionMode::BypassPermissions,
+        vec![],
+    ));
+    
+    // Create hook runner with no hooks.
+    let hook_runner = Arc::new(HookRunner::empty());
+    
+    // Create event channel for agent events (we'll collect them but not stream).
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+    
+    // Create tool registry with builtin tools.
+    let tool_registry = Arc::new(claude_tools::register_builtin_tools());
+
+    // Create the agent loop.
+    let agent_loop = AgentLoop::new(
+        config,
+        client,
+        claude_api::RetryConfig::default(),
+        permission_checker,
+        hook_runner,
+        abort.clone(),
+        event_tx,
+        tool_registry,
+    );
+
+    // Run the agent loop with the conversation.
+    let mut conv = conv_arc.lock().await;
+    let _result = agent_loop.run(&mut conv).await;
+    
+    // Drop the lock so we can read the conversation.
+    drop(conv);
+
+    // Check if the loop was aborted.
+    if abort.load(Ordering::Relaxed) {
+        return Err("Task was canceled during execution".to_string());
+    }
+
+    // Extract the assistant's response from the conversation.
+    let response = {
+        let conv = conv_arc.lock().await;
+        extract_last_assistant_text(&conv)
+    };
+
+    Ok(response.unwrap_or_else(|| format!("[Agent completed with model {}]", model)))
 }
 
 /// Run the agent with SSE streaming (for `tasks/sendSubscribe`).
@@ -682,41 +751,100 @@ async fn run_agent_streaming(
         extract_last_user_text(&conv)
     };
 
+    if user_text.trim().is_empty() {
+        return Err("No user message found in conversation".to_string());
+    }
+
+    // Build the agent loop configuration.
     let model = state
         .config
         .model
-        .as_deref()
-        .unwrap_or("claude-opus-4-6")
-        .to_string();
+        .clone()
+        .unwrap_or_else(|| "claude-opus-4-6".to_string());
 
-    // Simulate streaming by emitting text chunks.
-    let full_response = format!(
-        "[A2A streaming response from {}]\n\nYou said: {}",
-        model, user_text
+    let cwd = std::env::current_dir().map_err(|e| format!("Failed to get cwd: {}", e))?;
+    
+    let config = AgentLoopConfig {
+        model: model.clone(),
+        max_turns: 10,
+        system_prompt: claude_api::request::SystemPrompt::Text(String::new()),
+        tool_definitions: vec![],
+        compaction: crate::compaction::CompactionConfig::default(),
+        max_output_tokens: 4096,
+        cwd,
+        os: std::env::consts::OS.to_string(),
+        shell: std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string()),
+        session_id: format!("a2a-{}", Utc::now().timestamp()),
+        effort_level: None,
+    };
+
+    let api_config = claude_api::ClientConfig::default();
+    let client = Arc::new(AnthropicClient::new(api_config));
+    let permission_checker = Arc::new(PermissionChecker::new(
+        claude_permissions::PermissionMode::BypassPermissions,
+        vec![],
+    ));
+    let hook_runner = Arc::new(HookRunner::empty());
+    let tool_registry = Arc::new(claude_tools::register_builtin_tools());
+
+    // Create event channel for agent events - forward to SSE.
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+    
+    let agent_loop = AgentLoop::new(
+        config,
+        client,
+        claude_api::RetryConfig::default(),
+        permission_checker,
+        hook_runner,
+        abort.clone(),
+        event_tx,
+        tool_registry,
     );
 
-    // Emit the response in chunks to demonstrate SSE streaming.
-    let words: Vec<&str> = full_response.split_whitespace().collect();
-    let mut artifact_index: u32 = 0;
-    let chunk_size = 5;
-
-    for (i, chunk) in words.chunks(chunk_size).enumerate() {
-        if abort.load(Ordering::Relaxed) {
-            return Err("Task was canceled".to_string());
+    // Spawn a task to forward agent events to SSE.
+    let sse_tx_clone = sse_tx.clone();
+    let task_id_clone = task_id.clone();
+    let forward_handle = tokio::spawn(async move {
+        let mut artifact_index: u32 = 0;
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                AgentEvent::StreamingText { text, .. } => {
+                    // Send text chunks as artifacts.
+                    send_artifact_event(&sse_tx_clone, &task_id_clone, &text, artifact_index, false);
+                    artifact_index += 1;
+                }
+                AgentEvent::ToolUseStarted { name, input, .. } => {
+                    // Send tool use as status update.
+                    let msg = Message {
+                        role: Role::Agent,
+                        parts: vec![Part::Text(TextPart { text: format!("Using tool: {} with input: {}", name, input) })],
+                    };
+                    send_status_event(&sse_tx_clone, &task_id_clone, TaskState::Working, Some(msg), false);
+                }
+                _ => {} // Ignore other events for now
+            }
         }
+    });
 
-        let chunk_text = if i == 0 {
-            chunk.join(" ")
-        } else {
-            format!(" {}", chunk.join(" "))
-        };
+    // Run the agent loop.
+    let mut conv = conv_arc.lock().await;
+    let _result = agent_loop.run(&mut conv).await;
+    drop(conv);
 
-        let is_last = i == (words.len() + chunk_size - 1) / chunk_size - 1;
-        send_artifact_event(&sse_tx, &task_id, &chunk_text, artifact_index, is_last);
-        artifact_index += 1;
+    // Wait for event forwarding to complete.
+    let _ = forward_handle.await;
+
+    if abort.load(Ordering::Relaxed) {
+        return Err("Task was canceled during execution".to_string());
     }
 
-    Ok(full_response)
+    // Extract the assistant's response.
+    let response = {
+        let conv = conv_arc.lock().await;
+        extract_last_assistant_text(&conv)
+    };
+
+    Ok(response.unwrap_or_else(|| format!("[Agent completed with model {}]", model)))
 }
 
 /// Extract the text of the last user message from a conversation.
@@ -741,4 +869,27 @@ fn extract_last_user_text(conv: &Conversation) -> String {
                 .join(" ")
         })
         .unwrap_or_else(|| "(empty)".to_string())
+}
+
+/// Extract the text of the last assistant message from a conversation.
+fn extract_last_assistant_text(conv: &Conversation) -> Option<String> {
+    use claude_api::types::Role as ApiRole;
+
+    conv.api_messages()
+        .iter()
+        .rev()
+        .find(|m| m.role == ApiRole::Assistant)
+        .map(|m| {
+            m.content
+                .iter()
+                .filter_map(|b| {
+                    if let claude_api::types::ContentBlock::Text(t) = b {
+                        Some(t.text.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
 }

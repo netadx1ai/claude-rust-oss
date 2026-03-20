@@ -99,6 +99,7 @@ mod tests {
             is_enabled,
             prompt: String::new(),
             paths: vec![],
+            source_dir: None,
         }
     }
 

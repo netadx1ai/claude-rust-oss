@@ -89,7 +89,7 @@ impl Tool for SkillTool {
                 let skill_ctx = SkillContext {
                     cwd: ctx.cwd.to_string_lossy().to_string(),
                     session_id: ctx.session_id.clone(),
-                    skill_dir: None,
+                    skill_dir: skill.source_dir.clone(),
                 };
 
                 let blocks =

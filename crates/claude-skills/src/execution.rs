@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::types::Skill;
+use crate::types::{Skill, SkillType};
 
 /// A content block returned from skill execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,9 +34,18 @@ pub struct SkillContext {
 ///
 /// This performs argument substitution on the skill's prompt template
 /// and returns content blocks ready for the conversation.
+/// 
+/// For Local skills (like /commit), this executes the actual workflow.
+/// For Prompt skills, this expands the prompt template.
 pub fn execute_skill(skill: &Skill, args: &str, ctx: &SkillContext) -> Result<Vec<ContentBlock>> {
     debug!("Executing skill '{}' with args: {}", skill.name, args);
 
+    // Handle Local skills with direct execution
+    if skill.skill_type == SkillType::Local {
+        return execute_local_skill(skill, args, ctx);
+    }
+
+    // For Prompt skills, expand the template
     let mut prompt = skill.get_prompt(args);
 
     // Replace environment variables
@@ -46,6 +55,94 @@ pub fn execute_skill(skill: &Skill, args: &str, ctx: &SkillContext) -> Result<Ve
     let blocks = extract_and_execute_bash_blocks(&prompt)?;
 
     Ok(blocks)
+}
+
+/// Execute a Local skill with actual workflow implementation.
+fn execute_local_skill(skill: &Skill, args: &str, ctx: &SkillContext) -> Result<Vec<ContentBlock>> {
+    match skill.name.as_str() {
+        "commit" => {
+            // Parse arguments for commit message
+            let message = parse_commit_args(args);
+            
+            // Execute the commit workflow
+            let cwd = std::path::Path::new(&ctx.cwd);
+            let result = crate::builtin::commit::execute_commit(cwd, message)?;
+            
+            // Return the result as text
+            Ok(vec![ContentBlock::Text {
+                text: format!(
+                    "✅ Created commit {}\n\n{}\n\nFiles changed: {}",
+                    result.commit_hash,
+                    result.message,
+                    result.files_changed
+                ),
+            }])
+        }
+        "loop" => {
+            // Execute the loop workflow
+            let cwd = std::path::Path::new(&ctx.cwd);
+            let result = crate::builtin::loop_skill::execute_loop(cwd, args, None)?;
+            
+            // Return the result as text
+            Ok(vec![ContentBlock::Text {
+                text: format!(
+                    "🔄 Loop task started: {}\n\nCommand: {}\nInterval: every {} seconds\n\n{}",
+                    result.task_id,
+                    result.command,
+                    result.interval_secs,
+                    result.status
+                ),
+            }])
+        }
+        "batch" => {
+            // Execute the batch workflow
+            let cwd = std::path::Path::new(&ctx.cwd);
+            let result = crate::builtin::batch::execute_batch(cwd, args)?;
+            
+            // Format and return the results
+            let summary = crate::builtin::batch::format_batch_results(&result);
+            Ok(vec![ContentBlock::Text { text: summary }])
+        }
+        "compact" => {
+            // Compact is handled by the agent loop, not here
+            Ok(vec![ContentBlock::Text {
+                text: "Compaction triggered".to_string(),
+            }])
+        }
+        _ => {
+            // Unknown Local skill - fall back to prompt expansion
+            let mut prompt = skill.get_prompt(args);
+            prompt = replace_env_vars(&prompt, ctx);
+            Ok(vec![ContentBlock::Text { text: prompt }])
+        }
+    }
+}
+
+/// Parse commit arguments to extract optional message.
+fn parse_commit_args(args: &str) -> Option<&str> {
+    // Look for -m or --message flag
+    if let Some(pos) = args.find("-m") {
+        let after_m = &args[pos + 2..].trim_start();
+        if after_m.starts_with('\'') {
+            if let Some(end) = after_m[1..].find('\'') {
+                return Some(&after_m[1..end + 1]);
+            }
+        } else if after_m.starts_with('"') {
+            if let Some(end) = after_m[1..].find('"') {
+                return Some(&after_m[1..end + 1]);
+            }
+        } else {
+            // Single word message
+            return Some(after_m.split_whitespace().next().unwrap_or(""));
+        }
+    }
+    
+    // No -m flag, use entire args as message if non-empty
+    if args.trim().is_empty() {
+        None
+    } else {
+        Some(args.trim())
+    }
 }
 
 /// Replace skill-specific environment variables in the prompt.
@@ -164,6 +261,7 @@ mod tests {
             is_enabled: true,
             prompt: prompt.to_string(),
             paths: vec![],
+            source_dir: None,
         }
     }
 

@@ -1,78 +1,25 @@
 //! Built-in skill prompts shipped with Claude Code.
 
+pub mod batch;
+pub mod commit;
+pub mod loop_skill;
+
 use crate::types::{Skill, SkillSource, SkillType};
 
 /// Returns the built-in git commit skill.
 pub fn commit_skill() -> Skill {
-    Skill {
-        name: "commit".to_string(),
-        description: "Create a git commit with a well-crafted message".to_string(),
-        allowed_tools: vec![
-            "Bash".to_string(),
-            "Read".to_string(),
-        ],
-        argument_hint: Some("-m 'optional message'".to_string()),
-        when_to_use: Some(
-            "When the user asks to commit changes, create a PR, or save their work".to_string(),
-        ),
-        model: None,
-        user_invocable: true,
-        source: SkillSource::Builtin,
-        skill_type: SkillType::Prompt,
-        is_enabled: true,
-        paths: vec![],
-        prompt: COMMIT_PROMPT.to_string(),
-    }
+    commit::commit_skill()
 }
 
-const COMMIT_PROMPT: &str = r#"# Git Commit Skill
+/// Returns the built-in loop/recurring interval skill.
+pub fn loop_skill() -> Skill {
+    loop_skill::loop_skill()
+}
 
-Only create commits when requested by the user. If unclear, ask first.
-
-## Git Safety Protocol
-- NEVER update the git config
-- NEVER run destructive git commands (push --force, reset --hard, checkout ., restore ., clean -f, branch -D) unless the user explicitly requests these actions
-- NEVER skip hooks (--no-verify, --no-gpg-sign, etc) unless the user explicitly requests it
-- NEVER run force push to main/master — warn the user if they request it
-- CRITICAL: Always create NEW commits rather than amending, unless the user explicitly requests a git amend. When a pre-commit hook fails, the commit did NOT happen — so --amend would modify the PREVIOUS commit, destroying work. Instead: fix the issue, re-stage, create a NEW commit.
-- When staging files, prefer adding specific files by name rather than `git add -A` or `git add .`, which can accidentally include secrets (.env, credentials) or large binaries.
-
-## Steps
-
-1. **Gather context** — run these in parallel:
-   - `git status` (never use -uall flag)
-   - `git diff` and `git diff --staged` to see all changes
-   - `git log --oneline -5` to match the repo's commit message style
-
-2. **Analyze changes** — look at ALL staged and unstaged changes:
-   - Classify: new feature, enhancement, bug fix, refactoring, test, docs, chore
-   - Ensure "add" means wholly new, "update" means enhancement, "fix" means bug fix
-   - Do NOT commit files that likely contain secrets (.env, credentials.json, etc.)
-
-3. **Draft commit message**:
-   - One-line summary (imperative mood, under 72 chars) focusing on the "why"
-   - Optional body paragraph for complex changes
-   - End with: `Co-Authored-By: Claude <noreply@anthropic.com>`
-
-4. **Stage and commit**:
-   - Stage specific files by name
-   - Use a HEREDOC for the message to preserve formatting:
-     ```
-     git commit -m "$(cat <<'EOF'
-     commit message here
-
-     Co-Authored-By: Claude <noreply@anthropic.com>
-     EOF
-     )"
-     ```
-
-5. **Verify** — run `git status` after commit to confirm success.
-
-6. **If pre-commit hook fails**: fix the issue, re-stage, and create a NEW commit (never amend).
-
-## Arguments
-$ARGUMENTS
-"#;
+/// Returns the built-in batch/parallel worktree skill.
+pub fn batch_skill() -> Skill {
+    batch::batch_skill()
+}
 
 /// Returns the built-in code simplification/review skill.
 pub fn simplify_skill() -> Skill {
@@ -95,6 +42,7 @@ pub fn simplify_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: SIMPLIFY_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -112,142 +60,6 @@ Review the specified code for simplification opportunities.
 - Do NOT make changes unless asked; only report findings
 
 ## Target
-$ARGUMENTS
-"#;
-
-/// Returns the built-in batch/parallel worktree skill.
-pub fn batch_skill() -> Skill {
-    Skill {
-        name: "batch".to_string(),
-        description: "Run tasks in parallel using git worktrees".to_string(),
-        allowed_tools: vec![
-            "Bash".to_string(),
-            "Read".to_string(),
-            "Edit".to_string(),
-            "Write".to_string(),
-        ],
-        argument_hint: Some("<task_description>".to_string()),
-        when_to_use: Some(
-            "When the user wants to perform multiple independent tasks in parallel".to_string(),
-        ),
-        model: None,
-        user_invocable: true,
-        source: SkillSource::Builtin,
-        skill_type: SkillType::Prompt,
-        is_enabled: true,
-        paths: vec![],
-        prompt: BATCH_PROMPT.to_string(),
-    }
-}
-
-const BATCH_PROMPT: &str = r#"# Batch Processing Skill
-
-Run a prompt across multiple files or targets in parallel, using git worktrees for isolation.
-
-## Argument Format
-`<prompt> <file_glob_or_list>`
-
-Examples:
-- `/batch "add docstrings" src/**/*.rs`
-- `/batch "convert to TypeScript" src/utils/*.js src/helpers/*.js`
-- `/batch "fix lint errors" $(git diff --name-only)`
-
-## Process
-
-1. **Parse targets**: Expand globs and collect the list of files/targets.
-2. **Validate**: Ensure all targets exist. Report missing files and skip them.
-3. **Plan sub-tasks**: Create one sub-task per file. Each sub-task gets:
-   - The user's prompt
-   - The specific file path as context
-4. **Execute in parallel**:
-   - Use the Agent tool with `isolation: "worktree"` for each sub-task
-   - Each agent works on an isolated copy of the repo
-   - Run up to 4 agents concurrently (avoid overwhelming the system)
-5. **Collect results**:
-   - For each sub-task, note: file path, success/failure, summary of changes
-   - If a worktree agent made changes, report its branch name
-6. **Report**:
-   - Print a summary table: `| File | Status | Summary |`
-   - List any failures with error details
-   - Suggest next steps (e.g., "run `/batch merge` to merge all branches")
-
-## Error Handling
-- If a sub-task fails, continue with remaining tasks (do not abort batch)
-- Report all failures at the end
-- Clean up worktrees even on failure
-
-## Safety
-- Never modify the main working tree directly — all changes happen in worktrees
-- The user must explicitly merge results back
-
-## Tasks
-$ARGUMENTS
-"#;
-
-/// Returns the built-in loop/recurring interval skill.
-pub fn loop_skill() -> Skill {
-    Skill {
-        name: "loop".to_string(),
-        description: "Run a recurring task at intervals".to_string(),
-        allowed_tools: vec![
-            "Bash".to_string(),
-            "Read".to_string(),
-        ],
-        argument_hint: Some("<interval> <command>".to_string()),
-        when_to_use: Some(
-            "When the user wants to run a command repeatedly at intervals".to_string(),
-        ),
-        model: None,
-        user_invocable: true,
-        source: SkillSource::Builtin,
-        skill_type: SkillType::Prompt,
-        is_enabled: true,
-        paths: vec![],
-        prompt: LOOP_PROMPT.to_string(),
-    }
-}
-
-const LOOP_PROMPT: &str = r#"# Loop Skill
-
-Run a prompt or slash command on a recurring interval.
-
-## Argument Format
-`<interval> <command_or_prompt>`
-
-Examples:
-- `/loop 5m /commit` — commit every 5 minutes
-- `/loop 10s cargo test` — run tests every 10 seconds
-- `/loop 1h check deploy status` — check deploy hourly
-- `/loop /status` — defaults to 10m interval
-
-## Interval Parsing
-- `Ns` or `Nsec` — seconds
-- `Nm` or `Nmin` — minutes
-- `Nh` or `Nhr` — hours
-- If no interval is recognized, default to **10 minutes**
-- If the first argument looks like a slash command (starts with `/`), treat it as the command with default interval
-
-## Execution Loop
-
-For each iteration:
-1. Print `[iteration N] [HH:MM:SS]` header
-2. Execute the command (run it as a prompt or invoke the slash command)
-3. Print a one-line result summary
-4. Sleep for the specified interval
-5. Repeat
-
-## Stopping Conditions
-- The user presses Ctrl+C or sends an interrupt
-- A maximum of 100 iterations (safety limit)
-- The command fails 3 consecutive times
-
-## Output
-After stopping, print a summary:
-- Total iterations completed
-- Total elapsed time
-- Notable results or state changes across iterations
-
-## Configuration
 $ARGUMENTS
 "#;
 
@@ -271,6 +83,7 @@ pub fn claude_api_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: CLAUDE_API_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -314,6 +127,7 @@ pub fn commit_push_pr_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: COMMIT_PUSH_PR_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -361,6 +175,7 @@ pub fn init_verifiers_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: INIT_VERIFIERS_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -407,6 +222,7 @@ pub fn insights_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: INSIGHTS_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -485,6 +301,7 @@ pub fn debug_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: DEBUG_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -524,6 +341,7 @@ pub fn keybindings_help_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: KEYBINDINGS_HELP_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -572,6 +390,7 @@ pub fn claude_in_chrome_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: CLAUDE_IN_CHROME_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -637,6 +456,7 @@ pub fn brief_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: BRIEF_PROMPT.to_string(),
+        source_dir: None,
     }
 }
 
@@ -687,6 +507,7 @@ pub fn compact_skill() -> Skill {
         is_enabled: true,
         paths: vec![],
         prompt: String::new(), // Local skill — no prompt, triggers compaction directly.
+        source_dir: None,
     }
 }
 

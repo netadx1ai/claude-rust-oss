@@ -20,6 +20,8 @@ use claude_api::{
 };
 use claude_permissions::PermissionChecker;
 use claude_skills::hooks::{HookRunner, HookType};
+use claude_skills::loader::{load_project_skills, load_user_skills};
+use claude_skills::registry::SkillRegistry;
 use claude_tools::{ToolContext, ToolRegistry};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -642,6 +644,23 @@ impl AgentLoop {
 
     /// Build a [`ToolContext`] for tool execution.
     pub(crate) fn build_tool_context(&self) -> ToolContext {
+        // Build skill registry with builtin + user + project skills.
+        let mut registry = SkillRegistry::new();
+        
+        // Load user skills from ~/.claude/skills/
+        if let Ok(user_skills) = load_user_skills() {
+            for skill in user_skills {
+                registry.register(skill);
+            }
+        }
+        
+        // Load project skills from .claude/skills/
+        if let Ok(project_skills) = load_project_skills(&self.config.cwd) {
+            for skill in project_skills {
+                registry.register(skill);
+            }
+        }
+        
         ToolContext {
             cwd: self.config.cwd.clone(),
             permission_checker: self.permission_checker.clone(),
@@ -656,7 +675,7 @@ impl AgentLoop {
             denied_path_patterns: Vec::new(),
             token_saver: false,
             mcp_manager: None,
-            skill_registry: None,
+            skill_registry: Some(Arc::new(registry)),
             user_question_tx: self.user_question_tx.clone(),
         }
     }

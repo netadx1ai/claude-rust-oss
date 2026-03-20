@@ -88,6 +88,10 @@ pub struct Skill {
     pub prompt: String,
     /// File path globs that activate this skill.
     pub paths: Vec<String>,
+    /// The directory where this skill was loaded from (for ${CLAUDE_SKILL_DIR}).
+    /// Only populated for user/project skills, not builtin skills.
+    #[serde(default)]
+    pub source_dir: Option<String>,
 }
 
 impl Skill {
@@ -127,6 +131,7 @@ mod tests {
             is_enabled: true,
             prompt: prompt.to_string(),
             paths: vec![],
+            source_dir: None,
         }
     }
 

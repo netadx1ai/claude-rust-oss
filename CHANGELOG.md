@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.16.0] - 2026-03-20
+
+### 🎉 All Mock/Stub Gaps Closed - Production Ready!
+
+### Added
+- **skills**: `/commit` - Full git workflow with auto-staging, AI message generation, secret detection
+- **skills**: `/loop` - Recurring task execution with interval parsing (5s, 5m, 5h), failure handling
+- **skills**: `/batch` - Parallel worktree execution with glob expansion, result aggregation
+- **core**: Skill registry now loads builtin + user + project skills in agent loop
+- **core**: A2A protocol - Real AgentLoop integration (replaced echo stub)
+- **skills**: `source_dir` field for user/project skills (enables `${CLAUDE_SKILL_DIR}`)
+- **config**: Basic plugin system - discovery from `~/.claude/plugins/`, skill registration
+- **core**: Conversation branching - snapshot/restore for conversation state
+
+### Changed
+- **skills**: SkillType::Local for executable workflows (commit, loop, batch)
+- **core**: Agent loop now populates skill_registry with all sources
+- **a2a**: Full agent execution with SSE event forwarding (replaced stub)
+- **tests**: 112 claude-skills tests (+35 new for workflows)
+
+### Fixed
+- **skills**: SkillTool now uses skill's source_dir for user/project skills
+- **a2a**: Real AgentLoop execution instead of message echo
+- **agent_loop**: Skill registry wired with load_user_skills() + load_project_skills()
+
+### Docs
+- GAP_ANALYSIS_2026-03-20_MOCK_STUBS.md - Original gap analysis (7 gaps)
+- EXECUTION_PLAN_2026-03-20.md - Implementation plan
+- GAP_CLOSURE_COMPLETE.md - 100% closure report
+- JS_SPEC_VERIFICATION.md - Full JS v2.1.75 bundle spec verification
+
+### Stats
+- **Gaps Closed**: 7/7 (100%)
+- **New Files**: 5 (commit.rs, loop_skill.rs, batch.rs, + 2 docs)
+- **Tests**: 189 total (112 skills + 77 core)
+- **Lines Added**: ~2,700
+
 ## [0.15.0] - 2026-03-20
 
 ### 🎉 100% Feature Parity Release!

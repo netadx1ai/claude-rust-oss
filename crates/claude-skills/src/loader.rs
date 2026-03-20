@@ -107,6 +107,14 @@ fn load_single_skill(path: &Path, root: &Path, source: SkillSource) -> Result<Sk
 
     let user_invocable = frontmatter.user_invocable.unwrap_or(true);
 
+    // Populate source_dir for user/project skills (not builtin).
+    let source_dir = match source {
+        SkillSource::Builtin => None,
+        SkillSource::User | SkillSource::Project | SkillSource::Managed | SkillSource::Plugin => {
+            Some(skill_dir.to_string_lossy().to_string())
+        }
+    };
+
     Ok(Skill {
         name: frontmatter.name.clone().unwrap_or(name),
         description,
@@ -120,6 +128,7 @@ fn load_single_skill(path: &Path, root: &Path, source: SkillSource) -> Result<Sk
         is_enabled: true,
         prompt: body.to_string(),
         paths: frontmatter.paths.clone(),
+        source_dir,
     })
 }
 
@@ -385,6 +394,7 @@ mod tests {
             is_enabled: true,
             prompt: String::new(),
             paths: vec![],
+            source_dir: None,
         };
         assert!(is_skill_active_for_paths(&skill, Path::new("/some/dir")));
     }
@@ -405,6 +415,7 @@ mod tests {
             is_enabled: true,
             prompt: String::new(),
             paths: vec!["*.nonexistentextension".to_string()],
+            source_dir: None,
         };
         let dir = tempfile::TempDir::new().expect("tempdir");
         assert!(!is_skill_active_for_paths(&skill, dir.path()));
