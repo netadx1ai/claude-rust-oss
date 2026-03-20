@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.15.0] - 2026-03-20
+
+### 🎉 100% Feature Parity Release!
+
+### Added
+- **tui**: `/ide` command - full IDE integration protocol (VS Code & JetBrains)
+- **tools**: Input parameter aliases for Grep tool (c/-C, i/-i, regex→pattern, etc.)
+- **tools**: Input parameter aliases for Glob tool (noIgnore→no_ignore, directory→path)
+- **dispatch**: `CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY` env var support
+- **config**: `CLAUDE_CODE_SESSION_ACCESS_TOKEN` env var alias support
+- **docs**: IDE_INTEGRATION.md - complete IDE protocol specification
+
+### Changed
+- **parity**: 100% feature parity with JavaScript Claude Code CLI v2.1.75
+- **gaps**: All 68 identified gaps closed (6 P0, 11 P1, 25 P2, 26 P3)
+
+### Fixed
+- **dispatch**: MAX_CONCURRENCY runtime evaluation (was compile-time const)
+- **grep**: Input normalization for all JS-compatible aliases
+- **glob**: directory→path alias support
+
+### Docs
+- 100_PERCENT_PARITY.md - achievement summary
+- GAP_CLOSURE_COMPLETE.md - full closure report
+- SESSION_SUMMARY_100_PERCENT.md - W5H analysis
+- IDE_INTEGRATION.md - IDE protocol specification
+
 ## [0.14.0] - 2026-03-20
 
 ### Added
