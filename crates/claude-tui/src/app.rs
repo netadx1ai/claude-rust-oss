@@ -2662,7 +2662,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         frame.render_widget(status_widget, layout.status);
 
         // Thinking/waiting status line (above input).
-        if let Some(ref thinking_status) = self.output.get_thinking_status() {
+        let is_streaming = self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution;
+        if let Some(ref thinking_status) = self.output.get_thinking_status(is_streaming) {
             let thinking_widget = thinking_status.widget(&self.colors);
             frame.render_widget(thinking_widget, layout.thinking_status);
         }

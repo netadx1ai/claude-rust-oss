@@ -249,6 +249,10 @@ pub enum Message {
 /// Thinking/waiting status for display above input.
 #[derive(Debug, Clone)]
 pub enum ThinkingStatus {
+    /// Waiting for initial response.
+    Waiting {
+        spinner_frame: usize,
+    },
     /// Thinking with text roll animation.
     Thinking {
         text: String,
@@ -338,20 +342,26 @@ impl OutputState {
                 found = true;
             }
         }
+        // Always advance spinner_frame for waiting status
+        self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
         if found {
             self.dirty = true;
         }
     }
 
     /// Get the current thinking/waiting status for display above input.
-    pub fn get_thinking_status(&self) -> Option<ThinkingStatus> {
-        // Check if we're in streaming mode (waiting for first response)
-        // by checking if the last message is ThinkingProgress or if we have no assistant response yet
+    pub fn get_thinking_status(&self, is_streaming: bool) -> Option<ThinkingStatus> {
+        // Check if the last message is ThinkingProgress
         if let Some(Message::ThinkingProgress { text, roll_index, spinner_frame }) = self.messages.last() {
             let visible_text = text.chars().take(*roll_index).collect::<String>();
             Some(ThinkingStatus::Thinking { 
                 text: visible_text,
                 spinner_frame: *spinner_frame,
+            })
+        } else if is_streaming {
+            // Show waiting indicator while streaming but no thinking content yet
+            Some(ThinkingStatus::Waiting { 
+                spinner_frame: self.spinner_frame,
             })
         } else {
             None
@@ -599,18 +609,7 @@ impl OutputWidgetBuilder<'_> {
                             ),
                         ]));
                     } else {
-                        // Expanded thinking with bordered box
-                        let content_lines: Vec<&str> = text.lines().collect();
-
-                        // Calculate box width based on content
-                        let max_content_width = content_lines.iter()
-                            .map(|line| line.width())
-                            .max()
-                            .unwrap_or(20)
-                            .min(80);
-                        let box_width = (max_content_width + 4).max(30) as usize;
-
-                        // Header
+                        // Expanded thinking - show as simple italic text
                         lines.push(Line::from(vec![
                             Span::styled(
                                 "\u{25BC} ".to_string(), // ▼
@@ -623,115 +622,19 @@ impl OutputWidgetBuilder<'_> {
                                     .add_modifier(Modifier::ITALIC),
                             ),
                         ]));
-
-                        // Top border
-                        lines.push(Line::styled(
-                            format!("╭{}╮", "─".repeat(box_width.saturating_sub(2))),
-                            Style::default().fg(self.colors.dim),
-                        ));
-
-                        // Content lines with side borders
-                        for content_line in &content_lines {
-                            let padding = box_width.saturating_sub(content_line.width() + 2);
-                            let padded = format!("│ {}{} │", content_line, " ".repeat(padding));
+                        for line in text.lines() {
                             lines.push(Line::styled(
-                                padded,
+                                format!("  {line}"),
                                 Style::default()
                                     .fg(self.colors.dim)
                                     .add_modifier(Modifier::ITALIC),
                             ));
                         }
-
-                        // Bottom border
-                        lines.push(Line::styled(
-                            format!("╰{}╯", "─".repeat(box_width.saturating_sub(2))),
-                            Style::default().fg(self.colors.dim),
-                        ));
                     }
                     lines.push(Line::raw(String::new()));
                 }
-                Message::ThinkingProgress { text, roll_index, spinner_frame } => {
-                    // Animated thinking header with spinner
-                    let spinner_char = SPINNER_FRAMES
-                        .get(*spinner_frame)
-                        .copied()
-                        .unwrap_or(SPINNER_FRAMES[0]);
-
-                    // Animated dots for "Thinking..."
-                    let dot_count = (*spinner_frame % 4) as usize;
-                    let dots = ".".repeat(dot_count);
-
-                    // Text roll animation - show characters progressively
-                    let visible_text = text.chars().take(*roll_index).collect::<String>();
-                    let content_lines: Vec<&str> = visible_text.lines().collect();
-
-                    // Calculate box width based on content
-                    let max_content_width = content_lines.iter()
-                        .map(|line| line.width())
-                        .max()
-                        .unwrap_or(20)
-                        .min(80); // Cap at 80 chars
-                    let box_width = (max_content_width + 4).max(40) as usize; // Min 40 chars wide
-
-                    // Top border with header
-                    let header = format!(" {} Thinking{dots} ", spinner_char);
-                    let fill_width = box_width.saturating_sub(header.len() + 2);
-                    let top_border = format!("╭{}{}{}╮", 
-                        "─".repeat((fill_width / 2).max(1)),
-                        header,
-                        "─".repeat(fill_width.saturating_sub(fill_width / 2).max(1))
-                    );
-                    lines.push(Line::styled(
-                        top_border,
-                        Style::default().fg(self.colors.spinner),
-                    ));
-
-                    // Content lines with side borders
-                    for content_line in &content_lines {
-                        let padding = box_width.saturating_sub(content_line.width());
-                        let padded = format!("│ {}{} │", content_line, " ".repeat(padding));
-                        lines.push(Line::styled(
-                            padded,
-                            Style::default()
-                                .fg(self.colors.accent)
-                                .add_modifier(Modifier::ITALIC),
-                        ));
-                    }
-
-                    // Empty content placeholder
-                    if content_lines.is_empty() {
-                        let placeholder = format!("│ {:<width$} │", "", width = box_width.saturating_sub(2));
-                        lines.push(Line::styled(
-                            placeholder,
-                            Style::default().fg(self.colors.dim),
-                        ));
-                    }
-
-                    // Show cursor at end of visible text if roll is not complete
-                    if *roll_index < text.len() {
-                        let last_line_len = content_lines.last().map(|s| s.width()).unwrap_or(0);
-                        let inner_width = box_width.saturating_sub(2);
-                        let cursor_padding = last_line_len;
-                        let remaining = inner_width.saturating_sub(cursor_padding + 1);
-                        lines.push(Line::from(vec![
-                            Span::styled("│ ", Style::default()),
-                            Span::raw(" ".repeat(cursor_padding)),
-                            Span::styled(
-                                "█",
-                                Style::default().fg(self.colors.spinner).add_modifier(Modifier::RAPID_BLINK),
-                            ),
-                            Span::raw(" ".repeat(remaining)),
-                            Span::styled(" │", Style::default()),
-                        ]));
-                    }
-
-                    // Bottom border
-                    lines.push(Line::styled(
-                        format!("╰{}╯", "─".repeat(box_width.saturating_sub(2))),
-                        Style::default().fg(self.colors.spinner),
-                    ));
-
-                    lines.push(Line::raw(String::new()));
+                Message::ThinkingProgress { .. } => {
+                    // ThinkingProgress is shown in the status line above input, not in output
                 }
                 Message::ToolUse {
                     tool_name,
@@ -1593,6 +1496,13 @@ pub struct ThinkingStatusWidget<'a> {
 impl Widget for ThinkingStatusWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let content = match self.status {
+            ThinkingStatus::Waiting { spinner_frame } => {
+                let spinner_char = SPINNER_FRAMES
+                    .get(*spinner_frame)
+                    .copied()
+                    .unwrap_or(SPINNER_FRAMES[0]);
+                format!("{spinner_char} Waiting for response...")
+            }
             ThinkingStatus::Thinking { text, spinner_frame } => {
                 let spinner_char = SPINNER_FRAMES
                     .get(*spinner_frame)
