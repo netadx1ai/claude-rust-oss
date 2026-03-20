@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.17.0] - 2026-03-20
+
+### 🎉 Qwen Alibaba OAuth & Agent Swarm!
+
+### Added
+- **oauth**: Qwen OAuth 2.0 Device Flow with PKCE (RFC 8628, RFC 7636)
+- **oauth**: DashScope web search provider for Alibaba Cloud API
+- **config**: `AuthMethod::QwenOAuth` for Qwen authentication
+- **agent**: Agent swarm orchestration with `SubagentManager`
+- **agent**: Inter-agent message passing (`SendMessage`/`ReadMessages` tools)
+- **agent**: Team/swarm progress tracking with status tables
+- **agent**: Worktree isolation for parallel agent execution
+- **skills**: `/batch` enhanced with real agent swarm execution
+- **tui**: QwenOAuthProgress component for OAuth flow visualization
+- **tests**: 9 integration tests for agent swarm system
+
+### Changed
+- **auth**: `AuthMethod` now supports Qwen OAuth alongside API key and OAuth
+- **agent**: `AgentTool` supports `isolation: "worktree"`, `team_name`, `name` parameters
+- **tools**: `ToolContext` includes `subagent_manager` and `team_name` fields
+- **batch**: Legacy sync execution → async swarm execution with `SubagentManager`
+
+### Fixed
+- **agent**: Worktree lifecycle management (create, cleanup)
+- **agent**: Team progress tracking during swarm execution
+- **tools**: Tool context initialization in test suites
+
+### Docs
+- QWEN_OAUTH_INTEGRATION.md - Complete OAuth flow documentation
+- Agent swarm architecture documentation
+
+### Stats
+- **New Crates**: 1 (claude-qwen)
+- **New Files**: 4 (lib.rs, dashscope.rs, tests, docs)
+- **Tests**: 9 swarm integration tests + 4 unit tests
+- **Lines Added**: ~1,800
+
 ## [0.16.0] - 2026-03-20
 
 ### 🎉 All Mock/Stub Gaps Closed - Production Ready!

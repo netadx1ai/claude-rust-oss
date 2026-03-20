@@ -25,6 +25,8 @@ pub enum AuthMethod {
     OAuth,
     /// Session access token (for managed environments).
     SessionToken,
+    /// Qwen OAuth 2.0 token (Alibaba Cloud).
+    QwenOAuth,
 }
 
 /// A resolved authentication credential ready for use in API requests.
@@ -44,7 +46,9 @@ impl AuthCredential {
     pub fn header_value(&self) -> String {
         match self.method {
             AuthMethod::ApiKey => self.token.clone(),
-            AuthMethod::OAuth | AuthMethod::SessionToken => format!("Bearer {}", self.token),
+            AuthMethod::OAuth | AuthMethod::SessionToken | AuthMethod::QwenOAuth => {
+                format!("Bearer {}", self.token)
+            }
         }
     }
 

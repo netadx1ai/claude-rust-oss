@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 claude-config = { workspace = true }
+claude-agent = { workspace = true }
 claude-mcp = { workspace = true }
 claude-permissions = { workspace = true }
 claude-skills = { workspace = true }

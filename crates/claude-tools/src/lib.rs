@@ -231,6 +231,10 @@ pub struct ToolContext {
     /// Agent spawner for the Agent tool. `None` if sub-agent spawning is
     /// not available (e.g. in a sub-agent that disallows the Agent tool).
     pub agent_spawner: Option<Arc<dyn agent::AgentSpawner>>,
+    /// Subagent manager for team/swarm coordination and message passing.
+    pub subagent_manager: Option<Arc<claude_agent::SubagentManager>>,
+    /// Team name if this agent is part of a swarm.
+    pub team_name: Option<String>,
     /// Glob patterns for paths that should be denied/excluded from Glob and
     /// Grep search results. Populated from permission deny rules.
     pub denied_path_patterns: Vec<String>,

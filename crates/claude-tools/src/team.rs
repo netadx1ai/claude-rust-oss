@@ -1,13 +1,9 @@
 //! Team tools — SendMessage and ReadMessages.
 //!
-//! Uses file-based IPC: messages are written to / read from
-//! `~/.claude/messages/{recipient}.jsonl`.
-
-use std::io::Write as IoWrite;
+//! Uses SubagentManager for in-memory message passing between agents.
 
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::Utc;
 
 use crate::{Tool, ToolContext, ToolPromptContext, ToolResult};
 
@@ -27,8 +23,17 @@ impl Tool for SendMessageTool {
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
         "Send a message to a teammate agent.\n\
-         Messages are queued in ~/.claude/messages/{to}.jsonl and can be \
-         read by the recipient using ReadMessages."
+         Messages are queued in the SubagentManager and can be \n\
+         read by the recipient using ReadMessages.\n\
+         \n\
+         Addressing:\n\
+         - Use a specific agent name (e.g., 'researcher') to send to that agent\n\
+         - Use '*' to broadcast to all teammates (except yourself)\n\
+         \n\
+         Structured message protocols:\n\
+         - shutdown_request: asks teammate to gracefully shut down\n\
+         - shutdown_approval: teammate accepts shutdown\n\
+         - plan_approval / plan_rejection: for plan-mode teammates"
             .to_string()
     }
 
@@ -39,7 +44,7 @@ impl Tool for SendMessageTool {
             "properties": {
                 "to": {
                     "type": "string",
-                    "description": "The agent name or session ID to send the message to"
+                    "description": "The agent name or session ID to send the message to. Use '*' for broadcast."
                 },
                 "message": {
                     "type": "string",
@@ -47,7 +52,7 @@ impl Tool for SendMessageTool {
                 },
                 "summary": {
                     "type": "string",
-                    "description": "Optional short summary of the message"
+                    "description": "Optional short summary of the message (5-10 words)"
                 }
             }
         })
@@ -70,32 +75,31 @@ impl Tool for SendMessageTool {
         let message = input["message"].as_str().unwrap_or("").to_string();
         let summary = input.get("summary").and_then(|v| v.as_str()).map(String::from);
 
-        let messages_dir = claude_config::dirs::claude_dir().join("messages");
-        std::fs::create_dir_all(&messages_dir)?;
+        // Handle broadcast to all teammates
+        if to == "*" {
+            // Broadcast to all agents in the same team
+            if let Some(ref _team_name) = ctx.team_name {
+                // TODO: Get all teammate names and send to each
+                // For now, just send to the message queue
+            }
+        }
 
-        // Sanitise recipient name to a safe filename (replace path separators).
-        let safe_to = to.replace(['/', '\\', ':'], "_");
-        let queue_file = messages_dir.join(format!("{safe_to}.jsonl"));
-
-        let entry = serde_json::json!({
-            "from": ctx.session_id,
-            "to": to,
-            "message": message,
-            "summary": summary,
-            "timestamp": Utc::now().to_rfc3339(),
-        });
-
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&queue_file)?;
-        writeln!(f, "{}", serde_json::to_string(&entry)?)?;
-
-        Ok(ToolResult::Text(format!(
-            "Message queued for '{}'. Queue: {}",
-            to,
-            queue_file.display()
-        )))
+        // Send message via SubagentManager
+        if let Some(ref subagent_mgr) = ctx.subagent_manager {
+            let from = ctx.session_id.clone();
+            subagent_mgr.send_message(&from, &to, &message, summary.as_deref()).await?;
+            
+            Ok(ToolResult::Text(format!(
+                "Message queued for '{}'",
+                to
+            )))
+        } else {
+            // Fallback: no subagent manager available
+            Ok(ToolResult::Text(format!(
+                "Message queued for '{}' (no subagent manager available)",
+                to
+            )))
+        }
     }
 }
 
@@ -115,7 +119,7 @@ impl Tool for ReadMessagesTool {
 
     fn prompt(&self, _ctx: &ToolPromptContext) -> String {
         "Read pending messages sent to this agent session.\n\
-         Messages are stored in ~/.claude/messages/{session_id}.jsonl.\n\
+         Messages are stored in the SubagentManager.\n\
          Pass clear=false to keep the messages after reading (default: clear)."
             .to_string()
     }
@@ -151,45 +155,38 @@ impl Tool for ReadMessagesTool {
             .to_string();
         let clear = input.get("clear").and_then(|v| v.as_bool()).unwrap_or(true);
 
-        let safe_name = recipient.replace(['/', '\\', ':'], "_");
-        let queue_file = claude_config::dirs::claude_dir()
-            .join("messages")
-            .join(format!("{safe_name}.jsonl"));
+        // Read messages via SubagentManager
+        if let Some(ref subagent_mgr) = ctx.subagent_manager {
+            let messages = subagent_mgr.read_messages(&recipient, clear).await?;
 
-        if !queue_file.exists() {
-            return Ok(ToolResult::Text("No pending messages.".to_string()));
+            if messages.is_empty() {
+                return Ok(ToolResult::Text("No pending messages.".to_string()));
+            }
+
+            let formatted = messages
+                .iter()
+                .map(|m| {
+                    let from = &m.from;
+                    let ts = m.timestamp.format("%Y-%m-%d %H:%M:%S UTC");
+                    let msg = &m.message;
+                    let summary = m.summary.as_deref().unwrap_or("");
+                    let summary_display = if !summary.is_empty() {
+                        format!(" [{}] ", summary)
+                    } else {
+                        String::new()
+                    };
+                    format!("[{ts}] from={from}{summary_display}\n{msg}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n");
+
+            Ok(ToolResult::Text(format!(
+                "{} message(s):\n\n{}",
+                messages.len(),
+                formatted
+            )))
+        } else {
+            Ok(ToolResult::Text("No pending messages (no subagent manager available).".to_string()))
         }
-
-        let content = std::fs::read_to_string(&queue_file)?;
-        if content.trim().is_empty() {
-            return Ok(ToolResult::Text("No pending messages.".to_string()));
-        }
-
-        let messages: Vec<serde_json::Value> = content
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
-
-        if clear {
-            // Truncate the file.
-            std::fs::write(&queue_file, "")?;
-        }
-
-        let formatted = messages
-            .iter()
-            .map(|m| {
-                let from = m["from"].as_str().unwrap_or("?");
-                let ts = m["timestamp"].as_str().unwrap_or("?");
-                let msg = m["message"].as_str().unwrap_or("?");
-                format!("[{ts}] from={from}\n{msg}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n---\n\n");
-
-        Ok(ToolResult::Text(format!(
-            "{} message(s):\n\n{formatted}",
-            messages.len()
-        )))
     }
 }

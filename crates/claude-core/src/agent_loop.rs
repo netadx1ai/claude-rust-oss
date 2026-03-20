@@ -122,6 +122,8 @@ pub struct AgentLoop {
     tool_registry: Arc<ToolRegistry>,
     /// Agent spawner for the Agent tool (sub-agent support).
     agent_spawner: Option<Arc<dyn claude_tools::agent::AgentSpawner>>,
+    /// Subagent manager for team/swarm coordination.
+    subagent_manager: Option<Arc<claude_agent::SubagentManager>>,
     /// Channel for AskUserQuestion tool to request user input.
     user_question_tx: Option<tokio::sync::mpsc::UnboundedSender<claude_tools::UserQuestionRequest>>,
     /// Persistent read-file state across all turns in the conversation.
@@ -152,6 +154,7 @@ impl AgentLoop {
             event_tx,
             tool_registry,
             agent_spawner: None,
+            subagent_manager: None,
             user_question_tx: None,
             read_file_state: Arc::new(RwLock::new(claude_tools::ReadFileState::default())),
             background_tasks: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -173,6 +176,15 @@ impl AgentLoop {
         spawner: Arc<dyn claude_tools::agent::AgentSpawner>,
     ) -> Self {
         self.agent_spawner = Some(spawner);
+        self
+    }
+
+    /// Set the subagent manager for team/swarm coordination.
+    pub fn with_subagent_manager(
+        mut self,
+        manager: Arc<claude_agent::SubagentManager>,
+    ) -> Self {
+        self.subagent_manager = Some(manager);
         self
     }
 
@@ -672,6 +684,8 @@ impl AgentLoop {
             shell: self.config.shell.clone(),
             preferred_shell: None,
             agent_spawner: self.agent_spawner.clone(),
+            subagent_manager: self.subagent_manager.clone(),
+            team_name: None,
             denied_path_patterns: Vec::new(),
             token_saver: false,
             mcp_manager: None,

@@ -12,6 +12,8 @@ members = [
     "crates/claude-tui",
     "crates/claude-skills",
     "crates/claude-ui",
+    "crates/claude-agent",
+    "crates/claude-qwen",
 ]
 
 [workspace.package]
@@ -102,3 +104,6 @@ claude-config = { path = "crates/claude-config" }
 claude-mcp = { path = "crates/claude-mcp" }
 claude-tui = { path = "crates/claude-tui" }
 claude-skills = { path = "crates/claude-skills" }
+claude-ui = { path = "crates/claude-ui" }
+claude-agent = { path = "crates/claude-agent" }
+claude-qwen = { path = "crates/claude-qwen" }

@@ -347,6 +347,8 @@ mod tests {
             shell: "bash".to_string(),
             preferred_shell: None,
             agent_spawner: None,
+            subagent_manager: None,
+            team_name: None,
             denied_path_patterns: vec![],
             mcp_manager: None,
             token_saver: false,

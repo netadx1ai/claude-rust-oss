@@ -77,6 +77,16 @@ pub struct AgentSpawnRequest {
     pub allowed_tools: Vec<String>,
     /// Maximum turns (0 = default).
     pub max_turns: u32,
+    /// Whether to use git worktree isolation.
+    pub use_worktree: bool,
+    /// Optional name for addressability via SendMessage.
+    pub name: Option<String>,
+    /// Team name for swarm orchestration.
+    pub team_name: Option<String>,
+    /// Permission mode (e.g., "plan").
+    pub mode: Option<String>,
+    /// Whether to run in background.
+    pub run_in_background: bool,
 }
 
 /// Result from a completed sub-agent.
@@ -175,8 +185,8 @@ Usage notes:
                 },
                 "subagent_type": {
                     "type": "string",
-                    "description": "Agent type controlling tool restrictions: general-purpose, Explore, Plan, statusline-setup, claude-code-guide",
-                    "enum": ["general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide"]
+                    "description": "Agent type controlling tool restrictions: general-purpose, Explore, Plan, statusline-setup, claude-code-guide, teammate",
+                    "enum": ["general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide", "teammate"]
                 },
                 "agent_id": {
                     "type": "string",
@@ -186,9 +196,27 @@ Usage notes:
                     "type": "boolean",
                     "description": "Run the agent in the background"
                 },
-                "use_worktree": {
-                    "type": "boolean",
-                    "description": "Run in an isolated git worktree"
+                "isolation": {
+                    "type": "string",
+                    "description": "Isolation mode: 'worktree' for git worktree isolation",
+                    "enum": ["worktree"]
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Name for the spawned agent. Makes it addressable via SendMessage({to: name})"
+                },
+                "team_name": {
+                    "type": "string",
+                    "description": "Team name for spawning (swarm orchestration)"
+                },
+                "mode": {
+                    "type": "string",
+                    "description": "Permission mode (e.g., 'plan')",
+                    "enum": ["plan", "default"]
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Working directory for the agent"
                 }
             }
         })
@@ -232,6 +260,19 @@ Usage notes:
                 .and_then(|v| v.as_str())
                 .unwrap_or("general-purpose"),
         );
+        let use_worktree = input
+            .get("isolation")
+            .and_then(|v| v.as_str())
+            .map(|s| s == "worktree")
+            .unwrap_or(false);
+        let name = input.get("name").and_then(|v| v.as_str()).map(String::from);
+        let team_name = input.get("team_name").and_then(|v| v.as_str()).map(String::from);
+        let mode = input.get("mode").and_then(|v| v.as_str()).map(String::from);
+        let cwd = input
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ctx.cwd.clone());
 
         // Verify that a spawner is available.
         let spawner = match ctx.agent_spawner.as_ref() {
@@ -246,13 +287,18 @@ Usage notes:
             prompt: prompt.clone(),
             description: description.clone(),
             model,
-            cwd: ctx.cwd.clone(),
+            cwd: cwd.clone(),
             allowed_tools: subagent_type
                 .allowed_tools()
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
             max_turns: 0, // default
+            use_worktree,
+            name,
+            team_name,
+            mode,
+            run_in_background,
         };
 
         if run_in_background {

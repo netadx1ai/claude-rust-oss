@@ -53,6 +53,8 @@ async fn serve() -> Result<()> {
         shell: std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string()),
         preferred_shell: None,
         agent_spawner: None,
+        subagent_manager: None,
+        team_name: None,
         denied_path_patterns: vec![],
         token_saver: false,
         mcp_manager: None,

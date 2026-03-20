@@ -8,7 +8,6 @@
 //! - [`dispatch`] — tool dispatch with concurrency grouping and parallel execution
 //! - [`streaming_exec`] — streaming tool execution (Pi6): start tools during SSE streaming
 //! - [`compaction`] — context window management (micro, auto, reactive compaction)
-//! - [`subagent`] — sub-agent spawning and management
 //! - [`attachments`] — system reminder injection and file change notifications
 //! - [`conversation`] — conversation state, message history, fork/resume
 
@@ -26,10 +25,10 @@ pub mod relay;
 pub mod relay_config;
 pub mod remote;
 pub mod streaming_exec;
-pub mod subagent;
 pub mod turn;
 
 pub use agent_loop::{AgentLoop, AgentLoopConfig, AgentLoopResult, ExitReason};
+pub use claude_agent::{AgentHandle, SubagentKind};
 pub use conversation::Conversation;
 pub use dispatch::ToolDispatchResult;
 pub use events::{AgentEvent, AgentEventReceiver, AgentEventSender, event_channel};
@@ -37,5 +36,4 @@ pub use relay::RelayServer;
 pub use relay_config::RelayConfig;
 pub use remote::start_remote_host;
 pub use streaming_exec::StreamingToolExecutor;
-pub use subagent::{AgentHandle, SubagentKind};
 pub use turn::TurnOutcome;
