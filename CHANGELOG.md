@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.17.2] - 2026-03-20
+
+### ♻️ Restored Agent Swarm Fields
+
+### Added
+- **agent**: `SubagentKind::Explore` - read-only exploration agent
+- **agent**: `SubagentKind::Plan` - planning agent with TodoWrite
+- **agent**: `task_handle` field for async wait semantics
+- **agent**: `summary` field for structured message protocols
+- **agent**: `model`, `max_turns`, `mode` config fields
+
+### Changed
+- **agent**: SubagentKind: 3 → 5 variants
+- **agent**: SubagentConfig: 8 → 11 fields
+- **agent**: AgentHandle: 11 → 13 fields
+- **agent**: AgentMessage: 4 → 5 fields
+- **tools**: SendMessage supports summary parameter
+- **tools**: ReadMessages displays summary in output
+- **tests**: 12 passing (4 unit + 8 integration)
+
+### Why Restored
+- `task_handle`: proper async wait via `Notify` (not just polling)
+- `summary`: JS spec message protocols between agents
+- `model`: per-agent model selection when needed
+- `max_turns`: explicit turn limits for agents
+- `mode`: permission mode control (plan mode, etc.)
+- `Explore/Plan`: specialized agent behaviors per JS spec
+
 ## [0.17.1] - 2026-03-20
 
 ### 🔧 Agent Swarm Simplified!
