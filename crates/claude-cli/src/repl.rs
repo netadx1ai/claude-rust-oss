@@ -757,7 +757,7 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                         // Signal TUI that the assistant turn is complete.
                         AgentEvent::TurnCompleted { .. } | AgentEvent::Completed { .. } => {
                             let _ = bridge_tui_tx.send(TuiAgentEvent::AssistantDone);
-                            let _ = bridge_tui_tx.send(TuiAgentEvent::ThinkingDone);
+                            // Don't send ThinkingDone here - it's sent when thinking completes
                             continue;
                         }
                     };

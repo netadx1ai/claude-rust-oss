@@ -282,6 +282,8 @@ pub struct OutputState {
     pub cached_width: u16,
     /// Whether the line cache needs rebuilding.
     dirty: bool,
+    /// Whether thinking status should be shown (cleared when assistant responds).
+    show_thinking_status: bool,
 }
 
 impl Default for OutputState {
@@ -302,6 +304,7 @@ impl OutputState {
             cached_visual_lines: 0,
             cached_width: 0,
             dirty: true,
+            show_thinking_status: false,
         }
     }
 
@@ -351,16 +354,21 @@ impl OutputState {
 
     /// Get the current thinking/waiting status for display above input.
     pub fn get_thinking_status(&self, is_streaming: bool) -> Option<ThinkingStatus> {
+        // Only show thinking status if flag is set
+        if !self.show_thinking_status {
+            return None;
+        }
+        
         // Check if the last message is ThinkingProgress
         if let Some(Message::ThinkingProgress { text, roll_index, spinner_frame }) = self.messages.last() {
             let visible_text = text.chars().take(*roll_index).collect::<String>();
-            Some(ThinkingStatus::Thinking { 
+            Some(ThinkingStatus::Thinking {
                 text: visible_text,
                 spinner_frame: *spinner_frame,
             })
         } else if is_streaming {
             // Show waiting indicator while streaming but no thinking content yet
-            Some(ThinkingStatus::Waiting { 
+            Some(ThinkingStatus::Waiting {
                 spinner_frame: self.spinner_frame,
             })
         } else {
@@ -434,6 +442,7 @@ impl OutputState {
                 roll_index: 0,
                 spinner_frame: 0,
             });
+            self.show_thinking_status = true;
         }
         
         self.dirty = true;
@@ -445,22 +454,16 @@ impl OutputState {
     /// Convert thinking progress to final thinking block.
     pub fn finish_thinking_progress(&mut self) {
         // Convert the last ThinkingProgress to a Thinking block
-        if let Some(Message::ThinkingProgress { text, .. }) = self.messages.pop() {
-            self.messages.push(Message::Thinking {
-                text,
-                collapsed: false, // Auto-expand when complete
-            });
+        if let Some(Message::ThinkingProgress { text, .. }) = self.messages.last_mut() {
+            // Just mark it as done - don't pop/push to avoid message reordering
+            // The status line will be cleared by clear_thinking_status()
         }
         self.dirty = true;
     }
 
-    /// Clear thinking status (called when assistant starts responding).
-    pub fn clear_thinking(&mut self) {
-        // Remove ThinkingProgress from the end if present
-        if let Some(Message::ThinkingProgress { .. }) = self.messages.last() {
-            self.messages.pop();
-            self.dirty = true;
-        }
+    /// Clear thinking status flag (called when assistant starts responding).
+    pub fn clear_thinking_status(&mut self) {
+        self.show_thinking_status = false;
     }
 
     /// Toggle collapsed state of a thinking message at the given index.
