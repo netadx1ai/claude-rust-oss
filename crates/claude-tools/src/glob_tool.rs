@@ -110,9 +110,18 @@ fn normalize_alias(input: &mut serde_json::Value, from: &str, to: &str) {
 
 /// Normalize all input parameter aliases for the Glob tool.
 ///
-/// - Renames `noIgnore` to `no_ignore` (camelCase alias)
+/// Supports aliases matching the JS Claude Code implementation:
+/// - noIgnore → no_ignore (camelCase)
+/// - directory → path
 fn normalize_glob_input(input: &mut serde_json::Value) {
     normalize_alias(input, "noIgnore", "no_ignore");
+    
+    // Path alias: directory → path
+    if let Some(obj) = input.as_object_mut() {
+        if let Some(val) = obj.remove("directory") {
+            obj.entry("path").or_insert(val);
+        }
+    }
 }
 
 #[cfg(test)]

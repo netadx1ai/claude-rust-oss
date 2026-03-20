@@ -12,15 +12,14 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 
-/// Maximum number of concurrent tool executions.
+/// Get the maximum number of concurrent tool executions.
 /// Can be overridden via CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY env var.
-const MAX_CONCURRENCY: usize = {
-    if let Ok(val) = std::env::var("CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY") {
-        val.parse().unwrap_or(10)
-    } else {
-        10
-    }
-};
+fn get_max_concurrency() -> usize {
+    std::env::var("CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY")
+        .ok()
+        .and_then(|val| val.parse().ok())
+        .unwrap_or(10)
+}
 
 /// A tool use request to be dispatched.
 #[derive(Debug, Clone)]
@@ -133,7 +132,7 @@ impl ToolDispatcher {
                 ToolGroup::Concurrent(items) => {
                     debug!("Dispatching {} concurrent tool uses", items.len());
 
-                    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENCY));
+                    let semaphore = Arc::new(Semaphore::new(get_max_concurrency()));
 
                     for (idx, tu) in &items {
                         let sem = semaphore.clone();
