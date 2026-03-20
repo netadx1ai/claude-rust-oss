@@ -945,27 +945,61 @@ impl OutputWidgetBuilder<'_> {
         }
     }
 
-    /// Render a unified diff view for edit/write operations.
+    /// Render a unified diff view for edit/write operations with rich colors.
     fn render_diff_text(&self, old: &str, new: &str) -> Vec<Line<'static>> {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let text_diff = TextDiff::from_lines(old, new);
 
+        // Add diff header
+        lines.push(Line::styled(
+            "─".repeat(60),
+            Style::default().fg(self.colors.border),
+        ));
+        
+        let mut line_num = 1;
         for change in text_diff.iter_all_changes() {
-            let (sign, color, bg) = match change.tag() {
+            let (sign, fg_color, bg_color) = match change.tag() {
                 ChangeTag::Delete => ("-", self.colors.diff_del, self.colors.diff_removed_bg),
                 ChangeTag::Insert => ("+", self.colors.diff_add, self.colors.diff_added_bg),
-                ChangeTag::Equal => (" ", self.colors.dim, Color::Reset),
+                ChangeTag::Equal => (" ", self.colors.diff_context, Color::Reset),
             };
 
             let text = change.as_str().unwrap_or("");
             // Strip trailing newline for display.
             let text = text.strip_suffix('\n').unwrap_or(text);
 
-            lines.push(Line::styled(
-                format!("{sign}{text}"),
-                Style::default().fg(color).bg(bg),
-            ));
+            // Add line number for context and added lines
+            let line_num_str = if change.tag() != ChangeTag::Delete {
+                format!("{:>4} ", line_num)
+            } else {
+                "     ".to_string()
+            };
+            
+            // Increment line number for non-delete changes
+            if change.tag() != ChangeTag::Delete {
+                line_num += 1;
+            }
+
+            lines.push(Line::from(vec![
+                Span::styled(
+                    line_num_str,
+                    Style::default().fg(self.colors.dim),
+                ),
+                Span::styled(
+                    sign.to_string(),
+                    Style::default().fg(fg_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    text.to_string(),
+                    Style::default().fg(fg_color).bg(bg_color),
+                ),
+            ]));
         }
+        
+        lines.push(Line::styled(
+            "─".repeat(60),
+            Style::default().fg(self.colors.border),
+        ));
 
         lines
     }
