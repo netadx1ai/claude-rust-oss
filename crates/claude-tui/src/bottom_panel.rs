@@ -61,43 +61,6 @@ impl<'a> ThinkingStatusWidget<'a> {
     }
 }
 
-// ── User Intent Queue ────────────────────────────────────────────────────────────
-
-/// User intent queue widget showing pending requests.
-pub struct UserIntentQueueWidget<'a> {
-    queue: &'a [String],
-    colors: &'a ThemeColors,
-}
-
-impl Widget for UserIntentQueueWidget<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        // Don't render anything if queue is empty
-        if self.queue.is_empty() {
-            return;
-        }
-        
-        let queue_text = if self.queue.len() == 1 {
-            format!(" [QUEUE] 1 request: {}", self.queue[0])
-        } else {
-            format!(" [QUEUE] {} requests: {}", self.queue.len(), self.queue.join(", "))
-        };
-        
-        let paragraph = Paragraph::new(Line::from(vec![
-            Span::styled(
-                queue_text,
-                Style::default().fg(self.colors.accent),
-            ),
-        ]));
-        paragraph.render(area, buf);
-    }
-}
-
-impl<'a> UserIntentQueueWidget<'a> {
-    pub fn new(queue: &'a [String], colors: &'a ThemeColors) -> Self {
-        Self { queue, colors }
-    }
-}
-
 // ── Session Separator ────────────────────────────────────────────────────────────
 
 /// Session separator line widget.

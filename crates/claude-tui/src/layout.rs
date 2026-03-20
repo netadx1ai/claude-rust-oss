@@ -17,8 +17,6 @@ pub struct AppLayout {
     pub output: Rect,
     /// Thinking/waiting status with heartbeat animation.
     pub thinking_status: Rect,
-    /// User intent queue (pending requests).
-    pub user_intent_queue: Rect,
     /// Session separator line with session name/id.
     pub session_separator: Rect,
     /// Multi-line input area.
@@ -55,7 +53,6 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
             Constraint::Length(1),           // header
             Constraint::Min(1),              // output
             Constraint::Length(1),           // thinking status
-            Constraint::Length(1),           // user intent queue (reserved space)
             Constraint::Length(1),           // session separator
             Constraint::Length(input_height), // input
             Constraint::Length(1),           // background tasks (reserved space)
@@ -67,11 +64,10 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
         header: chunks[0],
         output: chunks[1],
         thinking_status: chunks[2],
-        user_intent_queue: chunks[3],
-        session_separator: chunks[4],
-        input: chunks[5],
-        background_tasks: chunks[6],
-        status: chunks[7],
+        session_separator: chunks[3],
+        input: chunks[4],
+        background_tasks: chunks[5],
+        status: chunks[6],
     }
 }
 

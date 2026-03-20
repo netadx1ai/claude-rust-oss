@@ -670,8 +670,6 @@ pub struct App {
     pub animation: AnimationState,
     /// Dirty flag: when false, skip redraw on tick to save CPU.
     dirty: bool,
-    /// User intent queue (pending requests).
-    pub user_intent_queue: Vec<String>,
     /// Fast/YOLO mode flag.
     pub fast_mode: bool,
 }
@@ -748,7 +746,6 @@ impl App {
             readonly: false,
             animation: AnimationState::default(),
             dirty: true,
-            user_intent_queue: Vec::new(),
             fast_mode: false,
         }
     }
@@ -2678,15 +2675,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 &self.colors,
             );
             frame.render_widget(thinking_widget, layout.thinking_status);
-        }
-
-        // User intent queue (only render if has content).
-        if !self.user_intent_queue.is_empty() {
-            let queue_widget = crate::bottom_panel::UserIntentQueueWidget::new(
-                &self.user_intent_queue,
-                &self.colors,
-            );
-            frame.render_widget(queue_widget, layout.user_intent_queue);
         }
 
         // Session separator.
