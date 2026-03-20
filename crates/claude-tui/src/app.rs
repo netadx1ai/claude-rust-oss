@@ -789,8 +789,9 @@ impl App {
                     ControlCommand::CompactConversation(focus),
                 ));
                 self.output.push(Message::System("Compacting conversation...".to_string()));
-                self.mode = AppMode::Streaming;
-                self.status.mode = AppMode::Streaming;
+                // Compact is a control command that completes immediately - stay in Input mode
+                self.mode = AppMode::Input;
+                self.status.mode = AppMode::Input;
             }
             SlashCommand::Clear => {
                 self.output.clear();
@@ -1749,8 +1750,7 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                             self.output.push(Message::User(text.clone()));
                             self.mode = AppMode::Streaming;
                             self.status.mode = AppMode::Streaming;
-                            // Show waiting indicator while waiting for response
-                            self.output.push_waiting();
+                            // Don't show waiting in output - it's shown in thinking_status line
                             let _ = self.user_tx.send(UserMessage::Prompt(text));
                         }
                     }
@@ -2522,8 +2522,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         self.stall_hint_shown = false;
         match event {
             AgentEvent::AssistantText(text) => {
-                // Remove waiting indicator when first content arrives
-                self.output.pop_waiting();
                 self.output.append_streaming(&text);
             }
             AgentEvent::AssistantDone => {
@@ -2535,8 +2533,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
             }
             AgentEvent::ThinkingText(text) => {
-                // Remove waiting indicator when first thinking content arrives
-                self.output.pop_waiting();
                 self.output.push_thinking_progress(text, false);
             }
             AgentEvent::ThinkingDone => {
@@ -2664,6 +2660,12 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         // Status bar.
         let status_widget = self.status.widget(&self.colors);
         frame.render_widget(status_widget, layout.status);
+
+        // Thinking/waiting status line (above input).
+        if let Some(ref thinking_status) = self.output.get_thinking_status() {
+            let thinking_widget = thinking_status.widget(&self.colors);
+            frame.render_widget(thinking_widget, layout.thinking_status);
+        }
 
         // Input area.
         let input_widget = self.input.widget(&self.colors, self.mode == AppMode::Input);

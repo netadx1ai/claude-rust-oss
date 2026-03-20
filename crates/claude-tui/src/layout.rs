@@ -20,6 +20,8 @@ pub struct AppLayout {
     pub separator: Rect,
     /// Single-line status bar.
     pub status: Rect,
+    /// Thinking/waiting status line (above input).
+    pub thinking_status: Rect,
     /// Multi-line input area at the bottom.
     pub input: Rect,
 }
@@ -51,6 +53,7 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
             Constraint::Min(1),              // output
             Constraint::Length(1),           // separator
             Constraint::Length(1),           // status
+            Constraint::Length(1),           // thinking status
             Constraint::Length(input_height), // input
         ])
         .split(area);
@@ -60,7 +63,8 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
         output: chunks[1],
         separator: chunks[2],
         status: chunks[3],
-        input: chunks[4],
+        thinking_status: chunks[4],
+        input: chunks[5],
     }
 }
 

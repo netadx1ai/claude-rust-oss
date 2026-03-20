@@ -217,10 +217,6 @@ pub enum Message {
         /// Spinner frame for the "Thinking..." header animation.
         spinner_frame: usize,
     },
-    /// Waiting for response indicator.
-    Waiting {
-        spinner_frame: usize,
-    },
     /// A tool invocation header.
     ToolUse {
         tool_name: String,
@@ -246,6 +242,16 @@ pub enum Message {
     ToolProgress {
         tool_name: String,
         description: String,
+        spinner_frame: usize,
+    },
+}
+
+/// Thinking/waiting status for display above input.
+#[derive(Debug, Clone)]
+pub enum ThinkingStatus {
+    /// Thinking with text roll animation.
+    Thinking {
+        text: String,
         spinner_frame: usize,
     },
 }
@@ -330,14 +336,25 @@ impl OutputState {
                     *roll_index = (*roll_index + 20).min(text_len);
                 }
                 found = true;
-            } else if let Message::Waiting { spinner_frame } = msg {
-                // Advance waiting spinner
-                *spinner_frame = (*spinner_frame + 1) % SPINNER_FRAMES.len();
-                found = true;
             }
         }
         if found {
             self.dirty = true;
+        }
+    }
+
+    /// Get the current thinking/waiting status for display above input.
+    pub fn get_thinking_status(&self) -> Option<ThinkingStatus> {
+        // Check if we're in streaming mode (waiting for first response)
+        // by checking if the last message is ThinkingProgress or if we have no assistant response yet
+        if let Some(Message::ThinkingProgress { text, roll_index, spinner_frame }) = self.messages.last() {
+            let visible_text = text.chars().take(*roll_index).collect::<String>();
+            Some(ThinkingStatus::Thinking { 
+                text: visible_text,
+                spinner_frame: *spinner_frame,
+            })
+        } else {
+            None
         }
     }
 
@@ -412,25 +429,6 @@ impl OutputState {
         self.dirty = true;
         if self.auto_scroll {
             self.scroll_offset = u32::MAX;
-        }
-    }
-
-    /// Push a waiting for response indicator.
-    pub fn push_waiting(&mut self) {
-        self.messages.push(Message::Waiting {
-            spinner_frame: self.spinner_frame,
-        });
-        self.dirty = true;
-        if self.auto_scroll {
-            self.scroll_offset = u32::MAX;
-        }
-    }
-
-    /// Remove the waiting indicator (called when first content arrives).
-    pub fn pop_waiting(&mut self) {
-        if let Some(Message::Waiting { .. }) = self.messages.last() {
-            self.messages.pop();
-            self.dirty = true;
         }
     }
 
@@ -733,27 +731,6 @@ impl OutputWidgetBuilder<'_> {
                         Style::default().fg(self.colors.spinner),
                     ));
 
-                    lines.push(Line::raw(String::new()));
-                }
-                Message::Waiting { spinner_frame } => {
-                    // Waiting for response indicator with animated spinner
-                    let spinner_char = SPINNER_FRAMES
-                        .get(*spinner_frame)
-                        .copied()
-                        .unwrap_or(SPINNER_FRAMES[0]);
-                    
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            format!("{spinner_char} "),
-                            Style::default().fg(self.colors.spinner),
-                        ),
-                        Span::styled(
-                            "Waiting for response...",
-                            Style::default()
-                                .fg(self.colors.spinner)
-                                .add_modifier(Modifier::ITALIC),
-                        ),
-                    ]));
                     lines.push(Line::raw(String::new()));
                 }
                 Message::ToolUse {
@@ -1603,4 +1580,50 @@ fn render_table(rows: &[Vec<String>], lines: &mut Vec<Line<'static>>, colors: &T
     }
 
     lines.push(Line::raw(String::new()));
+}
+
+// ── Thinking Status Widget ─────────────────────────────────────────────────
+
+/// Widget that renders the thinking/waiting status above the input area.
+pub struct ThinkingStatusWidget<'a> {
+    status: &'a ThinkingStatus,
+    colors: ThemeColors,
+}
+
+impl Widget for ThinkingStatusWidget<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let content = match self.status {
+            ThinkingStatus::Thinking { text, spinner_frame } => {
+                let spinner_char = SPINNER_FRAMES
+                    .get(*spinner_frame)
+                    .copied()
+                    .unwrap_or(SPINNER_FRAMES[0]);
+                let dot_count = (*spinner_frame % 4) as usize;
+                let dots = ".".repeat(dot_count);
+                // Show first 80 chars of thinking text
+                let preview: String = text.chars().take(80).collect();
+                format!("{spinner_char} Thinking{dots} {preview}")
+            }
+        };
+
+        let paragraph = Paragraph::new(Line::from(vec![
+            Span::styled(
+                content,
+                Style::default()
+                    .fg(self.colors.spinner)
+                    .add_modifier(Modifier::ITALIC),
+            ),
+        ]));
+        paragraph.render(area, buf);
+    }
+}
+
+impl ThinkingStatus {
+    /// Create a widget for rendering.
+    pub fn widget(&self, colors: &ThemeColors) -> ThinkingStatusWidget<'_> {
+        ThinkingStatusWidget {
+            status: self,
+            colors: colors.clone(),
+        }
+    }
 }

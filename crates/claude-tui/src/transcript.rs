@@ -51,9 +51,6 @@ impl TranscriptEntry {
             Message::ThinkingProgress { text, .. } => {
                 ("thinking".to_string(), text.clone())
             }
-            Message::Waiting { .. } => {
-                ("system".to_string(), "Waiting for response...".to_string())
-            }
             Message::Image { media_type, data } => {
                 ("image".to_string(), format!("[image/{media_type} {} bytes]", data.len()))
             }
