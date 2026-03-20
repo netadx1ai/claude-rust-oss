@@ -670,6 +670,10 @@ pub struct App {
     pub animation: AnimationState,
     /// Dirty flag: when false, skip redraw on tick to save CPU.
     dirty: bool,
+    /// User intent queue (pending requests).
+    pub user_intent_queue: Vec<String>,
+    /// Fast/YOLO mode flag.
+    pub fast_mode: bool,
 }
 
 impl App {
@@ -744,6 +748,8 @@ impl App {
             readonly: false,
             animation: AnimationState::default(),
             dirty: true,
+            user_intent_queue: Vec::new(),
+            fast_mode: false,
         }
     }
 
@@ -2656,23 +2662,58 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             frame.render_widget(output_widget, layout.output);
         }
 
-        // Separator line.
-        self.draw_separator(frame, layout.separator);
-
-        // Status bar.
-        let status_widget = self.status.widget(&self.colors);
-        frame.render_widget(status_widget, layout.status);
-
-        // Thinking/waiting status line (above input).
+        // Thinking/waiting status with heartbeat animation.
         let is_streaming = self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution;
         if let Some(ref thinking_status) = self.output.get_thinking_status(is_streaming) {
-            let thinking_widget = thinking_status.widget(&self.colors);
+            let thinking_widget = crate::bottom_panel::ThinkingStatusWidget::new(
+                match thinking_status {
+                    crate::output::ThinkingStatus::Waiting { .. } => "Waiting for response...",
+                    crate::output::ThinkingStatus::Thinking { text, .. } => text,
+                },
+                match thinking_status {
+                    crate::output::ThinkingStatus::Waiting { spinner_frame } => *spinner_frame,
+                    crate::output::ThinkingStatus::Thinking { spinner_frame, .. } => *spinner_frame,
+                },
+                &self.colors,
+            );
             frame.render_widget(thinking_widget, layout.thinking_status);
         }
+
+        // User intent queue.
+        let queue_widget = crate::bottom_panel::UserIntentQueueWidget::new(
+            &self.user_intent_queue,
+            &self.colors,
+        );
+        frame.render_widget(queue_widget, layout.user_intent_queue);
+
+        // Session separator.
+        let session_widget = crate::bottom_panel::SessionSeparatorWidget::new(
+            &self.status.session_id,
+            &self.colors,
+        );
+        frame.render_widget(session_widget, layout.session_separator);
 
         // Input area.
         let input_widget = self.input.widget(&self.colors, self.mode == AppMode::Input);
         frame.render_widget(input_widget, layout.input);
+
+        // Background tasks indicator (placeholder - 0 for now).
+        let bg_widget = crate::bottom_panel::BackgroundTasksWidget::new(
+            0,
+            &self.colors,
+        );
+        frame.render_widget(bg_widget, layout.background_tasks);
+
+        // Status bar with cost, model, context.
+        let context_percent = self.calculate_context_usage_percent();
+        let status_widget = crate::bottom_panel::StatusBarWidget::new(
+            self.fast_mode,
+            &self.status.model,
+            self.status.cost_usd,
+            context_percent,
+            &self.colors,
+        );
+        frame.render_widget(status_widget, layout.status);
 
         // Permission overlay (on top of everything).
         if let Some(ref perm) = self.permission {
@@ -2723,6 +2764,15 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 }
             }
         }
+    }
+
+    /// Calculate context usage percentage for the status bar.
+    fn calculate_context_usage_percent(&self) -> f64 {
+        // Estimate context usage based on input/output tokens
+        // Assuming ~100K token context window
+        let total_tokens = self.status.input_tokens + self.status.output_tokens;
+        let context_window = 100_000.0;
+        (total_tokens as f64 / context_window * 100.0).min(100.0)
     }
 
     fn draw_header(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {

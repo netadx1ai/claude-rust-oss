@@ -1,8 +1,7 @@
 //! Layout computation for the TUI.
 //!
-//! Splits the terminal area into five regions: header, output, separator,
-//! status bar, and input area. The input area dynamically resizes based on
-//! content (min 3 lines, max 40% of terminal height).
+//! Splits the terminal area into regions: header, output, thinking status,
+//! user intent queue, session separator, input area, background tasks, and status bar.
 //!
 //! Responsive: on wide terminals (>120 cols), output content is centered with
 //! max-width constraint for readability.
@@ -16,14 +15,18 @@ pub struct AppLayout {
     pub header: Rect,
     /// Scrollable output / chat area (may be narrower than terminal on wide screens).
     pub output: Rect,
-    /// Single-line separator between output and input.
-    pub separator: Rect,
-    /// Single-line status bar.
-    pub status: Rect,
-    /// Thinking/waiting status line (above input).
+    /// Thinking/waiting status with heartbeat animation.
     pub thinking_status: Rect,
-    /// Multi-line input area at the bottom.
+    /// User intent queue (pending requests).
+    pub user_intent_queue: Rect,
+    /// Session separator line with session name/id.
+    pub session_separator: Rect,
+    /// Multi-line input area.
     pub input: Rect,
+    /// Background tasks/agents indicator.
+    pub background_tasks: Rect,
+    /// Status bar with cost, model, context info.
+    pub status: Rect,
 }
 
 /// Minimum height for the input area (rows).
@@ -51,20 +54,24 @@ pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
         .constraints([
             Constraint::Length(1),           // header
             Constraint::Min(1),              // output
-            Constraint::Length(1),           // separator
-            Constraint::Length(1),           // status
             Constraint::Length(1),           // thinking status
+            Constraint::Length(1),           // user intent queue
+            Constraint::Length(1),           // session separator
             Constraint::Length(input_height), // input
+            Constraint::Length(1),           // background tasks
+            Constraint::Length(1),           // status bar
         ])
         .split(area);
 
     AppLayout {
         header: chunks[0],
         output: chunks[1],
-        separator: chunks[2],
-        status: chunks[3],
-        thinking_status: chunks[4],
+        thinking_status: chunks[2],
+        user_intent_queue: chunks[3],
+        session_separator: chunks[4],
         input: chunks[5],
+        background_tasks: chunks[6],
+        status: chunks[7],
     }
 }
 

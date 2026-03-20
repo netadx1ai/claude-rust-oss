@@ -7,6 +7,7 @@
 pub mod animation;
 pub mod app;
 pub mod autocomplete;
+pub mod bottom_panel;
 #[cfg(test)]
 mod tests;
 pub mod clipboard;

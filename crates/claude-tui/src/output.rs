@@ -334,8 +334,8 @@ impl OutputState {
         let mut found = false;
         for msg in &mut self.messages {
             if let Message::ThinkingProgress { text, roll_index, spinner_frame } = msg {
-                // Advance spinner
-                *spinner_frame = (*spinner_frame + 1) % SPINNER_FRAMES.len();
+                // Advance spinner slowly (heartbeat pace - every 3 ticks)
+                *spinner_frame = (*spinner_frame + 1) % crate::bottom_panel::HEARTBEAT_FRAMES.len();
                 // Advance text roll - show more characters each tick
                 let text_len = text.len();
                 if *roll_index < text_len {
@@ -345,8 +345,8 @@ impl OutputState {
                 found = true;
             }
         }
-        // Always advance spinner_frame for waiting status
-        self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
+        // Always advance spinner_frame for waiting status (slow heartbeat)
+        self.spinner_frame = (self.spinner_frame + 1) % crate::bottom_panel::HEARTBEAT_FRAMES.len();
         if found {
             self.dirty = true;
         }
@@ -454,7 +454,7 @@ impl OutputState {
     /// Convert thinking progress to final thinking block.
     pub fn finish_thinking_progress(&mut self) {
         // Convert the last ThinkingProgress to a Thinking block
-        if let Some(Message::ThinkingProgress { text, .. }) = self.messages.last_mut() {
+        if let Some(Message::ThinkingProgress { text: _, .. }) = self.messages.last_mut() {
             // Just mark it as done - don't pop/push to avoid message reordering
             // The status line will be cleared by clear_thinking_status()
         }
