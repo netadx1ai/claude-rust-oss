@@ -44,34 +44,59 @@ const MAX_CONTENT_WIDTH: u16 = 120;
 /// The input area grows when the user types multi-line text but never exceeds
 /// 40% of the terminal height. On wide terminals (>120 cols), the output area
 /// is constrained to MAX_CONTENT_WIDTH and centered.
-pub fn compute_layout(area: Rect, input_lines: u16) -> AppLayout {
+pub fn compute_layout(area: Rect, input_lines: u16, has_queue: bool, has_bg_tasks: bool) -> AppLayout {
     let max_input = (area.height * MAX_INPUT_FRACTION_NUM / MAX_INPUT_FRACTION_DEN)
         .max(MIN_INPUT_HEIGHT);
     let input_height = input_lines.clamp(MIN_INPUT_HEIGHT, max_input);
 
+    // Build constraints dynamically based on content visibility
+    let mut constraints = Vec::new();
+    constraints.push(Constraint::Length(1));           // header
+    constraints.push(Constraint::Min(1));              // output
+    constraints.push(Constraint::Length(1));           // thinking status
+    if has_queue {
+        constraints.push(Constraint::Length(1));       // user intent queue
+    }
+    constraints.push(Constraint::Length(1));           // session separator
+    constraints.push(Constraint::Length(input_height)); // input
+    if has_bg_tasks {
+        constraints.push(Constraint::Length(1));       // background tasks
+    }
+    constraints.push(Constraint::Length(1));           // status bar
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),           // header
-            Constraint::Min(1),              // output
-            Constraint::Length(1),           // thinking status
-            Constraint::Length(1),           // user intent queue
-            Constraint::Length(1),           // session separator
-            Constraint::Length(input_height), // input
-            Constraint::Length(1),           // background tasks
-            Constraint::Length(1),           // status bar
-        ])
+        .constraints(constraints)
         .split(area);
 
+    // Map chunks to layout regions based on what's visible
+    let mut idx = 0;
+    let header = chunks[idx]; idx += 1;
+    let output = chunks[idx]; idx += 1;
+    let thinking_status = chunks[idx]; idx += 1;
+    let user_intent_queue = if has_queue {
+        let r = chunks[idx]; idx += 1; r
+    } else {
+        Rect::default()
+    };
+    let session_separator = chunks[idx]; idx += 1;
+    let input = chunks[idx]; idx += 1;
+    let background_tasks = if has_bg_tasks {
+        let r = chunks[idx]; idx += 1; r
+    } else {
+        Rect::default()
+    };
+    let status = chunks[idx];
+
     AppLayout {
-        header: chunks[0],
-        output: chunks[1],
-        thinking_status: chunks[2],
-        user_intent_queue: chunks[3],
-        session_separator: chunks[4],
-        input: chunks[5],
-        background_tasks: chunks[6],
-        status: chunks[7],
+        header,
+        output,
+        thinking_status,
+        user_intent_queue,
+        session_separator,
+        input,
+        background_tasks,
+        status,
     }
 }
 

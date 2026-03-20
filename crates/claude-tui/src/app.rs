@@ -1550,7 +1550,9 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 return;
             }
             let area = Rect::new(0, 0, width, size.height);
-            let layout = compute_layout(area, self.input.line_count() + 2);
+            let has_queue = !self.user_intent_queue.is_empty();
+            let has_bg_tasks = false; // Placeholder for now
+            let layout = compute_layout(area, self.input.line_count() + 2, has_queue, has_bg_tasks);
             self.output.prepare_and_widget(&self.colors, layout.output.width);
         }
     }
@@ -2645,7 +2647,10 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
     /// Draw the full UI.
     fn draw(&self, frame: &mut ratatui::Frame<'_>) {
         let area = frame.area();
-        let layout = compute_layout(area, self.input.line_count() + 2); // +2 for border
+        let has_queue = !self.user_intent_queue.is_empty();
+        let bg_tasks: usize = 0; // Placeholder - background tasks not yet implemented
+        let has_bg_tasks = bg_tasks > 0;
+        let layout = compute_layout(area, self.input.line_count() + 2, has_queue, has_bg_tasks);
 
         // Header.
         self.draw_header(frame, layout.header);
@@ -2679,12 +2684,14 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             frame.render_widget(thinking_widget, layout.thinking_status);
         }
 
-        // User intent queue.
-        let queue_widget = crate::bottom_panel::UserIntentQueueWidget::new(
-            &self.user_intent_queue,
-            &self.colors,
-        );
-        frame.render_widget(queue_widget, layout.user_intent_queue);
+        // User intent queue (only if has content).
+        if !layout.user_intent_queue.is_empty() && !self.user_intent_queue.is_empty() {
+            let queue_widget = crate::bottom_panel::UserIntentQueueWidget::new(
+                &self.user_intent_queue,
+                &self.colors,
+            );
+            frame.render_widget(queue_widget, layout.user_intent_queue);
+        }
 
         // Session separator.
         let session_widget = crate::bottom_panel::SessionSeparatorWidget::new(
@@ -2697,12 +2704,14 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         let input_widget = self.input.widget(&self.colors, self.mode == AppMode::Input);
         frame.render_widget(input_widget, layout.input);
 
-        // Background tasks indicator (placeholder - 0 for now).
-        let bg_widget = crate::bottom_panel::BackgroundTasksWidget::new(
-            0,
-            &self.colors,
-        );
-        frame.render_widget(bg_widget, layout.background_tasks);
+        // Background tasks indicator (only if has content).
+        if !layout.background_tasks.is_empty() && bg_tasks > 0 {
+            let bg_widget = crate::bottom_panel::BackgroundTasksWidget::new(
+                bg_tasks,
+                &self.colors,
+            );
+            frame.render_widget(bg_widget, layout.background_tasks);
+        }
 
         // Status bar with cost, model, context.
         let context_percent = self.calculate_context_usage_percent();

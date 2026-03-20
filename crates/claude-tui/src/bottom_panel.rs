@@ -71,29 +71,24 @@ pub struct UserIntentQueueWidget<'a> {
 
 impl Widget for UserIntentQueueWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        // Don't render anything if queue is empty
         if self.queue.is_empty() {
-            let paragraph = Paragraph::new(Line::from(vec![
-                Span::styled(
-                    "  (queue empty)".to_string(),
-                    Style::default().fg(self.colors.dim),
-                ),
-            ]));
-            paragraph.render(area, buf);
-        } else {
-            let queue_text = if self.queue.len() == 1 {
-                format!(" ⏳ 1 request queued: {}", self.queue[0])
-            } else {
-                format!(" ⏳ {} requests queued: {}", self.queue.len(), self.queue.join(", "))
-            };
-            
-            let paragraph = Paragraph::new(Line::from(vec![
-                Span::styled(
-                    queue_text,
-                    Style::default().fg(self.colors.accent),
-                ),
-            ]));
-            paragraph.render(area, buf);
+            return;
         }
+        
+        let queue_text = if self.queue.len() == 1 {
+            format!(" ⏳ 1 request queued: {}", self.queue[0])
+        } else {
+            format!(" ⏳ {} requests queued: {}", self.queue.len(), self.queue.join(", "))
+        };
+        
+        let paragraph = Paragraph::new(Line::from(vec![
+            Span::styled(
+                queue_text,
+                Style::default().fg(self.colors.accent),
+            ),
+        ]));
+        paragraph.render(area, buf);
     }
 }
 
@@ -152,18 +147,21 @@ pub struct BackgroundTasksWidget<'a> {
 
 impl Widget for BackgroundTasksWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let text = if self.task_count == 0 {
-            "  No background tasks".to_string()
-        } else if self.task_count == 1 {
-            "  🤖 1 background agent running (Ctrl+Tab to show)".to_string()
+        // Don't render anything if no background tasks
+        if self.task_count == 0 {
+            return;
+        }
+        
+        let text = if self.task_count == 1 {
+            format!(" 🤖 1 background agent running (Ctrl+Tab)")
         } else {
-            format!("  🤖 {} background agents running (Ctrl+Tab to show)", self.task_count)
+            format!(" 🤖 {} background agents running (Ctrl+Tab)", self.task_count)
         };
         
         let paragraph = Paragraph::new(Line::from(vec![
             Span::styled(
                 text,
-                Style::default().fg(self.colors.dim),
+                Style::default().fg(self.colors.accent),
             ),
         ]));
         paragraph.render(area, buf);
@@ -193,14 +191,14 @@ impl Widget for StatusBarWidget<'_> {
         
         // Build status parts
         let yolo_text = if self.yolo_mode {
-            "⚡ YOLO mode (Shift+Tab)"
+            "⚡ YOLO mode"
         } else {
             ""
         };
         
         let model_text = format!("| {}", self.model);
-        let cost_text = format!("| Total  ${:.4}", self.total_cost);
-        let context_text = format!("|  {:.1}% context used", self.context_used_percent);
+        let cost_text = format!("| Total ${:.4}", self.total_cost);
+        let context_text = format!("| {:.1}% context", self.context_used_percent);
         
         // Calculate positions for right-aligned items
         let right_content = format!("{}{}{}", model_text, cost_text, context_text);
@@ -211,7 +209,7 @@ impl Widget for StatusBarWidget<'_> {
         
         if !yolo_text.is_empty() {
             spans.push(Span::styled(
-                format!(" {} ", yolo_text),
+                format!("{}  ", yolo_text),
                 Style::default().fg(self.colors.accent).add_modifier(Modifier::BOLD),
             ));
         }
