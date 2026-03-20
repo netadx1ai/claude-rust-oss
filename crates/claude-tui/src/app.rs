@@ -1550,9 +1550,7 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 return;
             }
             let area = Rect::new(0, 0, width, size.height);
-            let has_queue = !self.user_intent_queue.is_empty();
-            let has_bg_tasks = false; // Placeholder for now
-            let layout = compute_layout(area, self.input.line_count() + 2, has_queue, has_bg_tasks);
+            let layout = compute_layout(area, self.input.line_count() + 2);
             self.output.prepare_and_widget(&self.colors, layout.output.width);
         }
     }
@@ -2647,10 +2645,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
     /// Draw the full UI.
     fn draw(&self, frame: &mut ratatui::Frame<'_>) {
         let area = frame.area();
-        let has_queue = !self.user_intent_queue.is_empty();
+        let layout = compute_layout(area, self.input.line_count() + 2);
         let bg_tasks: usize = 0; // Placeholder - background tasks not yet implemented
-        let has_bg_tasks = bg_tasks > 0;
-        let layout = compute_layout(area, self.input.line_count() + 2, has_queue, has_bg_tasks);
 
         // Header.
         self.draw_header(frame, layout.header);
@@ -2684,8 +2680,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             frame.render_widget(thinking_widget, layout.thinking_status);
         }
 
-        // User intent queue (only if has content).
-        if !layout.user_intent_queue.is_empty() && !self.user_intent_queue.is_empty() {
+        // User intent queue (only render if has content).
+        if !self.user_intent_queue.is_empty() {
             let queue_widget = crate::bottom_panel::UserIntentQueueWidget::new(
                 &self.user_intent_queue,
                 &self.colors,
@@ -2704,8 +2700,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         let input_widget = self.input.widget(&self.colors, self.mode == AppMode::Input);
         frame.render_widget(input_widget, layout.input);
 
-        // Background tasks indicator (only if has content).
-        if !layout.background_tasks.is_empty() && bg_tasks > 0 {
+        // Background tasks indicator (only render if has content).
+        if bg_tasks > 0 {
             let bg_widget = crate::bottom_panel::BackgroundTasksWidget::new(
                 bg_tasks,
                 &self.colors,
