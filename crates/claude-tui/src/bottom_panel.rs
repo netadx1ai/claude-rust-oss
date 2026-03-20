@@ -77,9 +77,9 @@ impl Widget for UserIntentQueueWidget<'_> {
         }
         
         let queue_text = if self.queue.len() == 1 {
-            format!(" ⏳ 1 request queued: {}", self.queue[0])
+            format!(" [QUEUE] 1 request: {}", self.queue[0])
         } else {
-            format!(" ⏳ {} requests queued: {}", self.queue.len(), self.queue.join(", "))
+            format!(" [QUEUE] {} requests: {}", self.queue.len(), self.queue.join(", "))
         };
         
         let paragraph = Paragraph::new(Line::from(vec![
@@ -153,9 +153,9 @@ impl Widget for BackgroundTasksWidget<'_> {
         }
         
         let text = if self.task_count == 1 {
-            format!(" 🤖 1 background agent running (Ctrl+Tab)")
+            format!(" [AGENTS] 1 running (Ctrl+Tab)")
         } else {
-            format!(" 🤖 {} background agents running (Ctrl+Tab)", self.task_count)
+            format!(" [AGENTS] {} running (Ctrl+Tab)", self.task_count)
         };
         
         let paragraph = Paragraph::new(Line::from(vec![
@@ -189,19 +189,19 @@ impl Widget for StatusBarWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width as usize;
         
-        // Build status parts
+        // Build status parts - B2B clean style
         let yolo_text = if self.yolo_mode {
-            "⚡ YOLO mode"
+            "[YOLO]"
         } else {
             ""
         };
         
-        let model_text = format!("| {}", self.model);
-        let cost_text = format!("| Total ${:.4}", self.total_cost);
-        let context_text = format!("| {:.1}% context", self.context_used_percent);
+        let model_text = format!("[{}] ", self.model);
+        let cost_text = format!("${:.4}", self.total_cost);
+        let context_text = format!("{:.0}%", self.context_used_percent);
         
-        // Calculate positions for right-aligned items
-        let right_content = format!("{}{}{}", model_text, cost_text, context_text);
+        // Right-aligned content
+        let right_content = format!("{} {} | {}", model_text, cost_text, context_text);
         let right_len = right_content.len();
         
         // Build the line with left and right parts
@@ -209,13 +209,13 @@ impl Widget for StatusBarWidget<'_> {
         
         if !yolo_text.is_empty() {
             spans.push(Span::styled(
-                format!("{}  ", yolo_text),
+                format!("{} ", yolo_text),
                 Style::default().fg(self.colors.accent).add_modifier(Modifier::BOLD),
             ));
         }
         
         // Fill space
-        let fill_len = width.saturating_sub(right_len + yolo_text.len() + 4);
+        let fill_len = width.saturating_sub(right_len + yolo_text.len() + 2);
         if fill_len > 0 {
             spans.push(Span::raw(" ".repeat(fill_len)));
         }
