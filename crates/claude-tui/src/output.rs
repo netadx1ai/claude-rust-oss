@@ -217,6 +217,10 @@ pub enum Message {
         /// Spinner frame for the "Thinking..." header animation.
         spinner_frame: usize,
     },
+    /// Waiting for response indicator.
+    Waiting {
+        spinner_frame: usize,
+    },
     /// A tool invocation header.
     ToolUse {
         tool_name: String,
@@ -326,6 +330,10 @@ impl OutputState {
                     *roll_index = (*roll_index + 20).min(text_len);
                 }
                 found = true;
+            } else if let Message::Waiting { spinner_frame } = msg {
+                // Advance waiting spinner
+                *spinner_frame = (*spinner_frame + 1) % SPINNER_FRAMES.len();
+                found = true;
             }
         }
         if found {
@@ -404,6 +412,25 @@ impl OutputState {
         self.dirty = true;
         if self.auto_scroll {
             self.scroll_offset = u32::MAX;
+        }
+    }
+
+    /// Push a waiting for response indicator.
+    pub fn push_waiting(&mut self) {
+        self.messages.push(Message::Waiting {
+            spinner_frame: self.spinner_frame,
+        });
+        self.dirty = true;
+        if self.auto_scroll {
+            self.scroll_offset = u32::MAX;
+        }
+    }
+
+    /// Remove the waiting indicator (called when first content arrives).
+    pub fn pop_waiting(&mut self) {
+        if let Some(Message::Waiting { .. }) = self.messages.last() {
+            self.messages.pop();
+            self.dirty = true;
         }
     }
 
@@ -706,6 +733,27 @@ impl OutputWidgetBuilder<'_> {
                         Style::default().fg(self.colors.spinner),
                     ));
 
+                    lines.push(Line::raw(String::new()));
+                }
+                Message::Waiting { spinner_frame } => {
+                    // Waiting for response indicator with animated spinner
+                    let spinner_char = SPINNER_FRAMES
+                        .get(*spinner_frame)
+                        .copied()
+                        .unwrap_or(SPINNER_FRAMES[0]);
+                    
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("{spinner_char} "),
+                            Style::default().fg(self.colors.spinner),
+                        ),
+                        Span::styled(
+                            "Waiting for response...",
+                            Style::default()
+                                .fg(self.colors.spinner)
+                                .add_modifier(Modifier::ITALIC),
+                        ),
+                    ]));
                     lines.push(Line::raw(String::new()));
                 }
                 Message::ToolUse {

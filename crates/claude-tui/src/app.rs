@@ -1749,6 +1749,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                             self.output.push(Message::User(text.clone()));
                             self.mode = AppMode::Streaming;
                             self.status.mode = AppMode::Streaming;
+                            // Show waiting indicator while waiting for response
+                            self.output.push_waiting();
                             let _ = self.user_tx.send(UserMessage::Prompt(text));
                         }
                     }
@@ -2520,6 +2522,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         self.stall_hint_shown = false;
         match event {
             AgentEvent::AssistantText(text) => {
+                // Remove waiting indicator when first content arrives
+                self.output.pop_waiting();
                 self.output.append_streaming(&text);
             }
             AgentEvent::AssistantDone => {
@@ -2531,6 +2535,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
             }
             AgentEvent::ThinkingText(text) => {
+                // Remove waiting indicator when first thinking content arrives
+                self.output.pop_waiting();
                 self.output.push_thinking_progress(text, false);
             }
             AgentEvent::ThinkingDone => {
