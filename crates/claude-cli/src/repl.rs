@@ -836,7 +836,8 @@ fn apply_cli_overrides(cli: &Cli, mgr: &mut SettingsManager) {
 /// Other tools show a compact JSON summary.
 pub(crate) fn tool_description(name: &str, input: &serde_json::Value) -> String {
     let obj = input.as_object();
-    match name {
+    let name_lower = name.to_lowercase();
+    match name_lower.as_str() {
         "read" | "readfile" | "read_file" | "view" => {
             let path = obj
                 .and_then(|o| o.get("path").or_else(|| o.get("file_path")))
@@ -851,13 +852,11 @@ pub(crate) fn tool_description(name: &str, input: &serde_json::Value) -> String 
                 .unwrap_or("?");
             format!("{path}")
         }
-        "bash" | "shell" | "run" => {
-            obj.and_then(|o| o.get("command"))
+        "bash" | "shell" | "run" | "execute" => {
+            let command = obj.and_then(|o| o.get("command"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("?")
-                .chars()
-                .take(120)
-                .collect()
+                .unwrap_or("?");
+            command.chars().take(120).collect()
         }
         _ => serde_json::to_string(input)
             .unwrap_or_default()
