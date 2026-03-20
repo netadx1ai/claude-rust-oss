@@ -10,7 +10,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget, Widget, Wrap},
+    widgets::{Block, Borders, Paragraph, Widget, Wrap},
 };
 use serde_json;
 use similar::{ChangeTag, TextDiff};
@@ -260,30 +260,24 @@ pub enum ThinkingStatus {
     },
 }
 
-/// State for the scrollable output area.
+/// State for the output area.
 #[derive(Debug)]
 pub struct OutputState {
     /// All messages in order.
     pub messages: Vec<Message>,
-    /// Vertical scroll offset (in wrapped visual lines).
-    pub scroll_offset: u32,
-    /// Whether auto-scroll to bottom is active.
-    pub auto_scroll: bool,
     /// Currently streaming assistant text buffer (appended to last
     /// Assistant message).
     streaming_buf: String,
-    /// Current spinner frame for in-progress tools.
+    /// Current spinner frame for animations.
     spinner_frame: usize,
     /// Cached rendered lines — invalidated when `dirty` is true.
     line_cache: Vec<Line<'static>>,
-    /// Cached wrapped line count (for scroll bounds).
-    cached_visual_lines: u32,
     /// Viewport width used for the cached visual line count.
     pub cached_width: u16,
     /// Whether the line cache needs rebuilding.
     dirty: bool,
-    /// Whether thinking status should be shown (cleared when assistant responds).
-    show_thinking_status: bool,
+    /// Whether any work is in progress (thinking or tool execution).
+    is_working: bool,
 }
 
 impl Default for OutputState {
@@ -296,16 +290,24 @@ impl OutputState {
     pub fn new() -> Self {
         Self {
             messages: Vec::new(),
-            scroll_offset: 0,
-            auto_scroll: true,
             streaming_buf: String::new(),
             spinner_frame: 0,
             line_cache: Vec::new(),
-            cached_visual_lines: 0,
             cached_width: 0,
             dirty: true,
-            show_thinking_status: false,
+            is_working: false,
         }
+    }
+
+    /// Set working status (shows thinking status line when true).
+    pub fn set_working(&mut self, working: bool) {
+        self.is_working = working;
+        self.dirty = true;
+    }
+
+    /// Check if any work is in progress.
+    pub fn is_working(&self) -> bool {
+        self.is_working
     }
 
     /// Whether the line cache needs rebuilding.
@@ -353,38 +355,35 @@ impl OutputState {
     }
 
     /// Get the current thinking/waiting status for display above input.
-    pub fn get_thinking_status(&self, is_streaming: bool) -> Option<ThinkingStatus> {
-        // Only show thinking status if flag is set
-        if !self.show_thinking_status {
+    /// Returns Some if work is in progress, None otherwise.
+    pub fn get_thinking_status(&self) -> Option<ThinkingStatus> {
+        if !self.is_working {
             return None;
         }
         
         // Check if the last message is ThinkingProgress
         if let Some(Message::ThinkingProgress { text, roll_index, spinner_frame }) = self.messages.last() {
             let visible_text = text.chars().take(*roll_index).collect::<String>();
-            Some(ThinkingStatus::Thinking {
+            Some(ThinkingStatus::Thinking { 
                 text: visible_text,
                 spinner_frame: *spinner_frame,
             })
-        } else if is_streaming {
-            // Show waiting indicator while streaming but no thinking content yet
-            Some(ThinkingStatus::Waiting {
+        } else {
+            // Show waiting indicator while working but no thinking content yet
+            Some(ThinkingStatus::Waiting { 
                 spinner_frame: self.spinner_frame,
             })
-        } else {
-            None
         }
     }
 
-    /// Clear all messages and reset scroll position.
+    /// Clear all messages and reset position.
     pub fn clear(&mut self) {
         self.messages.clear();
-        self.scroll_offset = 0;
-        self.auto_scroll = true;
         self.streaming_buf.clear();
         self.dirty = true;
         self.line_cache.clear();
-        self.cached_visual_lines = 0;
+        self.cached_width = 0;
+        self.is_working = false;
     }
 
     /// Append a complete message.
@@ -399,9 +398,6 @@ impl OutputState {
         }
         self.messages.push(msg);
         self.dirty = true;
-        if self.auto_scroll {
-            self.scroll_offset = u32::MAX; // will be clamped in render
-        }
     }
 
     /// Push a thinking block message.
@@ -411,13 +407,13 @@ impl OutputState {
             collapsed: true,
         });
         self.dirty = true;
-        if self.auto_scroll {
-            self.scroll_offset = u32::MAX;
-        }
     }
 
     /// Push or update a thinking progress block (with animation).
     pub fn push_thinking_progress(&mut self, text: String, done: bool) {
+        // Set working status
+        self.is_working = true;
+        
         // Check if we already have a ThinkingProgress message at the end
         let mut found = false;
         if let Some(Message::ThinkingProgress { text: existing_text, roll_index, spinner_frame: _ }) = self.messages.last_mut() {
@@ -442,60 +438,41 @@ impl OutputState {
                 roll_index: 0,
                 spinner_frame: 0,
             });
-            self.show_thinking_status = true;
         }
         
         self.dirty = true;
-        if self.auto_scroll {
-            self.scroll_offset = u32::MAX;
-        }
     }
 
     /// Convert thinking progress to final thinking block.
     pub fn finish_thinking_progress(&mut self) {
-        // Convert the last ThinkingProgress to a Thinking block
-        if let Some(Message::ThinkingProgress { text: _, .. }) = self.messages.last_mut() {
-            // Just mark it as done - don't pop/push to avoid message reordering
-            // The status line will be cleared by clear_thinking_status()
-        }
+        // Working status stays true until assistant responds
         self.dirty = true;
-    }
-
-    /// Clear thinking status flag (called when assistant starts responding).
-    pub fn clear_thinking_status(&mut self) {
-        self.show_thinking_status = false;
-    }
-
-    /// Toggle collapsed state of a thinking message at the given index.
-    pub fn toggle_thinking(&mut self, index: usize) {
-        if let Some(Message::Thinking { collapsed, .. }) = self.messages.get_mut(index) {
-            *collapsed = !*collapsed;
-            self.dirty = true;
-        }
     }
 
     /// Push a tool-in-progress message (will show spinner).
     pub fn push_tool_progress(&mut self, tool_name: String, description: String) {
+        // Set working status
+        self.is_working = true;
+        
         self.messages.push(Message::ToolProgress {
             tool_name,
             description,
             spinner_frame: self.spinner_frame,
         });
         self.dirty = true;
-        if self.auto_scroll {
-            self.scroll_offset = u32::MAX;
-        }
     }
 
     /// Push an inline image message.
     pub fn push_image(&mut self, media_type: String, data: String) {
         self.messages.push(Message::Image { media_type, data });
         self.dirty = true;
-        self.auto_scroll = true;
     }
 
     /// Append streaming text to the current assistant message.
     pub fn append_streaming(&mut self, text: &str) {
+        // Clear working status when assistant starts responding
+        self.is_working = false;
+
         self.streaming_buf.push_str(text);
         // Update or create the assistant message.
         if let Some(Message::Assistant(s)) = self.messages.last_mut() {
@@ -504,33 +481,12 @@ impl OutputState {
             self.messages.push(Message::Assistant(text.to_string()));
         }
         self.dirty = true;
-        if self.auto_scroll {
-            self.scroll_offset = u32::MAX;
-        }
     }
 
     /// Mark the current streaming turn as complete.
     pub fn finish_streaming(&mut self) {
         self.streaming_buf.clear();
         self.dirty = true;
-    }
-
-    /// Scroll up by `n` lines.
-    pub fn scroll_up(&mut self, n: u32) {
-        self.auto_scroll = false;
-        self.scroll_offset = self.scroll_offset.saturating_sub(n);
-    }
-
-    /// Scroll down by `n` lines.
-    pub fn scroll_down(&mut self, n: u32) {
-        self.scroll_offset = self.scroll_offset.saturating_add(n);
-        // auto_scroll re-enabled when we reach the bottom (checked in render).
-    }
-
-    /// Jump to the bottom and re-enable auto-scroll.
-    pub fn scroll_to_bottom(&mut self) {
-        self.auto_scroll = true;
-        self.scroll_offset = u32::MAX;
     }
 
     /// Rebuild the cached lines if dirty, and return a widget for rendering.
@@ -544,21 +500,10 @@ impl OutputState {
             };
             self.line_cache = builder.build_lines();
             self.dirty = false;
-            // Recompute visual line count.
-            self.cached_visual_lines = wrapped_line_count(&self.line_cache, viewport_width);
             self.cached_width = viewport_width;
-            // If auto-scroll is enabled, jump to the bottom after rebuilding content.
-            if self.auto_scroll {
-                self.scroll_offset = u32::MAX;
-            }
         } else if self.cached_width != viewport_width && viewport_width > 0 {
-            // Width changed (resize) — recompute visual lines from existing cache.
-            self.cached_visual_lines = wrapped_line_count(&self.line_cache, viewport_width);
+            // Width changed (resize) — cache needs update.
             self.cached_width = viewport_width;
-            // If auto-scroll is enabled, jump to the bottom after resize.
-            if self.auto_scroll {
-                self.scroll_offset = u32::MAX;
-            }
         }
         OutputWidget {
             state: self,
@@ -1025,26 +970,6 @@ impl OutputWidgetBuilder<'_> {
     }
 }
 
-/// Compute the total number of visual (wrapped) lines for a set of logical
-/// lines given a viewport width. This accounts for word-wrapping done by
-/// ratatui's `Paragraph` with `Wrap { trim: false }`.
-fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> u32 {
-    if width == 0 {
-        return lines.len() as u32;
-    }
-    let w = width as usize;
-    lines.iter().map(|line| {
-        let line_width: usize = line.spans.iter()
-            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-            .sum();
-        if line_width == 0 {
-            1u32
-        } else {
-            ((line_width + w - 1) / w) as u32
-        }
-    }).sum()
-}
-
 impl Widget for OutputWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let block = Block::default()
@@ -1053,36 +978,14 @@ impl Widget for OutputWidget<'_> {
         let inner = block.inner(area);
         block.render(area, buf);
 
-        // Use pre-computed visual line count from cache.
-        let total_visual = self.state.cached_visual_lines;
-        let viewport = inner.height as u32;
-
-        // Clamp scroll offset.
-        let max_scroll = total_visual.saturating_sub(viewport);
-        let scroll = self.state.scroll_offset.min(max_scroll);
-
         // Clone cached lines — ratatui Paragraph::new requires owned Vec<Line>,
         // no From<&[Line]> impl exists. The cache still saves the expensive
         // markdown parsing + syntect highlighting; this clone is just memcpy.
         let paragraph = Paragraph::new(self.state.line_cache.clone())
             .style(Style::default().fg(self.colors.fg))
-            .wrap(Wrap { trim: false })
-            .scroll((scroll as u16, 0));
+            .wrap(Wrap { trim: false });
 
         paragraph.render(inner, buf);
-
-        // Render scrollbar if content overflows.
-        if total_visual > viewport {
-            let mut scrollbar_state = ScrollbarState::new(total_visual as usize)
-                .position(scroll as usize)
-                .viewport_content_length(viewport as usize);
-
-            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .begin_symbol(None)
-                .end_symbol(None);
-
-            scrollbar.render(inner, buf, &mut scrollbar_state);
-        }
     }
 }
 

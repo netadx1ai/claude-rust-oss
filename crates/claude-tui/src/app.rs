@@ -1567,12 +1567,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             UiEvent::Mouse(mouse) => {
                 use crossterm::event::MouseEventKind;
                 match mouse.kind {
-                    MouseEventKind::ScrollUp => {
-                        self.output.scroll_up(3);
-                        self.dirty = true;
-                    }
-                    MouseEventKind::ScrollDown => {
-                        self.output.scroll_down(3);
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                        // Scroll removed - all content always visible
                         self.dirty = true;
                     }
                     _ => {}
@@ -1684,32 +1680,19 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                     return;
                 }
                 Action::ScrollUp => {
-                    if self.mode == AppMode::DiffDialog {
-                        if let Some(ref mut diff) = self.diff_dialog {
-                            diff.scroll_up(3);
-                        }
-                    } else {
-                        self.output.scroll_up(10);
-                    }
+                    // Scroll removed - all content always visible
                     return;
                 }
                 Action::ScrollDown => {
-                    if self.mode == AppMode::DiffDialog {
-                        if let Some(ref mut diff) = self.diff_dialog {
-                            diff.scroll_down(3);
-                        }
-                    } else {
-                        self.output.scroll_down(10);
-                    }
+                    // Scroll removed - all content always visible
                     return;
                 }
                 Action::ScrollToTop => {
-                    self.output.scroll_offset = 0;
-                    self.output.auto_scroll = false;
+                    // Scroll removed - all content always visible
                     return;
                 }
                 Action::ScrollToBottom => {
-                    self.output.scroll_to_bottom();
+                    // Scroll removed - all content always visible
                     return;
                 }
 
@@ -2525,8 +2508,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         self.stall_hint_shown = false;
         match event {
             AgentEvent::AssistantText(text) => {
-                // Clear thinking status when assistant starts responding
-                self.output.clear_thinking_status();
                 self.output.append_streaming(&text);
             }
             AgentEvent::AssistantDone => {
@@ -2534,7 +2515,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 self.last_agent_event = None;
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
-                self.output.scroll_to_bottom();
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
             }
             AgentEvent::ThinkingText(text) => {
@@ -2660,9 +2640,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             frame.render_widget(output_widget, layout.output);
         }
 
-        // Thinking/waiting status with heartbeat animation.
-        let is_streaming = self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution;
-        if let Some(ref thinking_status) = self.output.get_thinking_status(is_streaming) {
+        // Thinking/waiting status with heartbeat animation (shows when working).
+        if let Some(ref thinking_status) = self.output.get_thinking_status() {
             let thinking_widget = crate::bottom_panel::ThinkingStatusWidget::new(
                 match thinking_status {
                     crate::output::ThinkingStatus::Waiting { .. } => "Waiting for response...",
