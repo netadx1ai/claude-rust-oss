@@ -10,6 +10,8 @@
 - **agent**: `task_handle` field for async wait semantics
 - **agent**: `summary` field for structured message protocols
 - **agent**: `model`, `max_turns`, `mode` config fields
+- **tools**: SendMessage input schema with `to`, `message`, `summary` fields
+- **tools**: ReadMessages input schema with `recipient`, `clear` fields
 
 ### Changed
 - **agent**: SubagentKind: 3 → 5 variants
@@ -27,6 +29,32 @@
 - `max_turns`: explicit turn limits for agents
 - `mode`: permission mode control (plan mode, etc.)
 - `Explore/Plan`: specialized agent behaviors per JS spec
+
+### Tool Input Schemas
+
+**SendMessage:**
+```json
+{
+  "type": "object",
+  "required": ["to", "message"],
+  "properties": {
+    "to": { "type": "string", "description": "Agent name or '*' for broadcast" },
+    "message": { "type": "string", "description": "Message content" },
+    "summary": { "type": "string", "description": "Optional 5-10 word summary" }
+  }
+}
+```
+
+**ReadMessages:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "recipient": { "type": "string", "description": "Agent name (defaults to current session)" },
+    "clear": { "type": "boolean", "description": "Clear queue after reading (default: true)" }
+  }
+}
+```
 
 ## [0.17.1] - 2026-03-20
 
