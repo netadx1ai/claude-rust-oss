@@ -49,10 +49,6 @@ impl Tool for SendMessageTool {
                 "message": {
                     "type": "string",
                     "description": "The message content"
-                },
-                "summary": {
-                    "type": "string",
-                    "description": "Optional short summary of the message (5-10 words)"
                 }
             }
         })
@@ -73,22 +69,12 @@ impl Tool for SendMessageTool {
     async fn execute(&self, input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
         let to = input["to"].as_str().unwrap_or("").trim().to_string();
         let message = input["message"].as_str().unwrap_or("").to_string();
-        let summary = input.get("summary").and_then(|v| v.as_str()).map(String::from);
-
-        // Handle broadcast to all teammates
-        if to == "*" {
-            // Broadcast to all agents in the same team
-            if let Some(ref _team_name) = ctx.team_name {
-                // TODO: Get all teammate names and send to each
-                // For now, just send to the message queue
-            }
-        }
 
         // Send message via SubagentManager
         if let Some(ref subagent_mgr) = ctx.subagent_manager {
             let from = ctx.session_id.clone();
-            subagent_mgr.send_message(&from, &to, &message, summary.as_deref()).await?;
-            
+            subagent_mgr.send_message(&from, &to, &message).await?;
+
             Ok(ToolResult::Text(format!(
                 "Message queued for '{}'",
                 to
@@ -157,7 +143,7 @@ impl Tool for ReadMessagesTool {
 
         // Read messages via SubagentManager
         if let Some(ref subagent_mgr) = ctx.subagent_manager {
-            let messages = subagent_mgr.read_messages(&recipient, clear).await?;
+            let messages = subagent_mgr.read_messages(&recipient, clear).await;
 
             if messages.is_empty() {
                 return Ok(ToolResult::Text("No pending messages.".to_string()));
@@ -169,13 +155,7 @@ impl Tool for ReadMessagesTool {
                     let from = &m.from;
                     let ts = m.timestamp.format("%Y-%m-%d %H:%M:%S UTC");
                     let msg = &m.message;
-                    let summary = m.summary.as_deref().unwrap_or("");
-                    let summary_display = if !summary.is_empty() {
-                        format!(" [{}] ", summary)
-                    } else {
-                        String::new()
-                    };
-                    format!("[{ts}] from={from}{summary_display}\n{msg}")
+                    format!("[{ts}] from={from}\n{msg}")
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n---\n\n");
