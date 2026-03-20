@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.17.4] - 2026-03-20
+
+### 🐛 Critical Fixes
+
+#### Thinking Animation & Response Display
+- **fix**: Thinking animation now ONLY appears in status line above input (not in output area)
+- **fix**: Remove thinking box rendering from message output area
+- **fix**: Use flag-based `show_thinking_status` instead of message removal
+- **fix**: Clear thinking status when `AssistantText` arrives (not by removing messages)
+- **fix**: Slash commands (e.g., `/compact`) no longer stuck in Streaming mode
+- **fix**: Response display issue caused by `clear_thinking()` removing messages
+
+#### Visual Layout
+```
+╭─ Claude Code ─────────────────────────────────────────╮
+│  > hi                                                 │
+│                                                       │
+│  Hello! How can I help you today?                     │  ← assistant response
+│                                                       │
+├───────────────────────────────────────────────────────┤
+│ $0.0012  ↑10 ↓5  claude-sonnet-4-6                   │  ← status bar
+│ ⠹ Thinking... processing your request...             │  ← thinking status (ONLY here)
+│ > Type your message...                                │  ← input
+╰───────────────────────────────────────────────────────╯
+```
+
+### 📝 Technical Changes
+- `OutputState.show_thinking_status`: Flag controls status line visibility
+- `clear_thinking_status()`: Sets flag to false (no message removal)
+- `get_thinking_status()`: Checks flag before returning status
+- `ThinkingProgress` message preserved in history for transcript
+- Layout: Added `thinking_status` region between status and input
+
+---
+
 ## [0.17.3] - 2026-03-20
 
 ### ✨ Thinking Animation with Text Roll Effect
