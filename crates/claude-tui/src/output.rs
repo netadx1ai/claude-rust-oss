@@ -195,7 +195,8 @@ impl ToolKind {
 }
 
 /// Maximum lines to show for tool output before truncating.
-const TOOL_OUTPUT_MAX_LINES: usize = 20;
+/// Since we show all content without scroll, this is set very high.
+const TOOL_OUTPUT_MAX_LINES: usize = 1000;
 
 /// A single message in the conversation.
 #[derive(Debug, Clone)]
@@ -796,7 +797,7 @@ impl OutputWidgetBuilder<'_> {
                 }
                 if total > TOOL_OUTPUT_MAX_LINES {
                     lines.push(Line::styled(
-                        format!("  [showing {TOOL_OUTPUT_MAX_LINES} of {total} lines \u{2014} scroll down for more]"),
+                        format!("  [output truncated: {total} lines total]"),
                         Style::default()
                             .fg(self.colors.dim)
                             .add_modifier(Modifier::ITALIC),
@@ -913,7 +914,7 @@ impl OutputWidgetBuilder<'_> {
                 }
                 if total > TOOL_OUTPUT_MAX_LINES {
                     lines.push(Line::styled(
-                        format!("  [showing {TOOL_OUTPUT_MAX_LINES} of {total} lines \u{2014} scroll down for more]"),
+                        format!("  [output truncated: {total} lines total]"),
                         Style::default()
                             .fg(self.colors.dim)
                             .add_modifier(Modifier::ITALIC),
@@ -933,7 +934,7 @@ impl OutputWidgetBuilder<'_> {
                 }
                 if total > TOOL_OUTPUT_MAX_LINES {
                     lines.push(Line::styled(
-                        format!("  [showing {TOOL_OUTPUT_MAX_LINES} of {total} lines \u{2014} scroll down for more]"),
+                        format!("  [output truncated: {total} lines total]"),
                         Style::default()
                             .fg(self.colors.dim)
                             .add_modifier(Modifier::ITALIC),
