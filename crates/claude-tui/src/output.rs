@@ -258,6 +258,8 @@ pub struct OutputState {
     pub quote_index: usize,
     /// Elapsed time in seconds since work started.
     pub elapsed_secs: u64,
+    /// Last tick timestamp for timer.
+    last_tick: std::time::Instant,
 }
 
 impl Default for OutputState {
@@ -277,6 +279,7 @@ impl OutputState {
             dirty: true,
             is_working: false,
             elapsed_secs: 0,
+            last_tick: std::time::Instant::now(),
         }
     }
 
@@ -286,17 +289,22 @@ impl OutputState {
         if working {
             self.elapsed_secs = 0;
             self.quote_index = 0;
+            self.last_tick = std::time::Instant::now();
         }
         self.dirty = true;
     }
 
-    /// Tick the timer (call every second when working).
+    /// Tick the timer (call every UI tick, only increments once per second).
     pub fn tick_timer(&mut self) {
         if self.is_working {
-            self.elapsed_secs += 1;
-            // Rotate quote every 2 seconds
-            if self.elapsed_secs % 2 == 0 {
-                self.quote_index = (self.quote_index + 1) % crate::bottom_panel::WORKING_QUOTES.len();
+            let now = std::time::Instant::now();
+            if now.duration_since(self.last_tick).as_secs() >= 1 {
+                self.elapsed_secs += 1;
+                // Rotate quote every 3 seconds
+                if self.elapsed_secs % 3 == 0 {
+                    self.quote_index = (self.quote_index + 1) % crate::bottom_panel::WORKING_QUOTES.len();
+                }
+                self.last_tick = now;
             }
         }
     }
@@ -324,15 +332,10 @@ impl OutputState {
     /// Advance spinner animation by one tick.
     pub fn tick_spinner(&mut self) {
         // Update any in-progress tool messages
-        let mut found = false;
         for msg in &mut self.messages {
             if let Message::ToolProgress { spinner_frame, .. } = msg {
                 *spinner_frame = (*spinner_frame + 1) % SPINNER_FRAMES.len();
-                found = true;
             }
-        }
-        if found {
-            self.dirty = true;
         }
     }
 

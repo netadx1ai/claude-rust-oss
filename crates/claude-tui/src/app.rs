@@ -1590,22 +1590,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                     self.dirty = true; // Always redraw during streaming/tool execution
                     self.output.tick_spinner();
                     self.output.tick_timer();
-                    // Update terminal title with spinner.
-                    let spinner_char = crate::output::SPINNER_FRAMES
-                        .get(self.status.spinner_frame)
-                        .copied()
-                        .unwrap_or('\u{280B}');
-                    let _ = write!(io::stdout(), "\x1b]0;{} Claude Code\x07", spinner_char);
-                    let _ = io::stdout().flush();
-                    // Streaming watchdog: if no agent events for 30s, show hint.
-                    if !self.stall_hint_shown {
-                        if let Some(last) = self.last_agent_event {
-                            if last.elapsed() > Duration::from_secs(30) {
-                                self.stall_hint_shown = true;
-                                self.status.set_flash("Response stalled — press Ctrl+C to interrupt");
-                            }
-                        }
-                    }
                 } else {
                     // Reset terminal title when not streaming.
                     let _ = write!(io::stdout(), "\x1b]0;Claude Code\x07");
