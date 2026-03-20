@@ -49,9 +49,11 @@ impl EnvVars {
         Self::get_non_empty("CC_SMALL_MODEL")
     }
 
-    /// Session access token (`CC_SESSION_TOKEN`).
+    /// Session access token (`CC_SESSION_TOKEN` or `CLAUDE_CODE_SESSION_ACCESS_TOKEN`).
+    /// Checks: `CC_SESSION_TOKEN` → `CLAUDE_CODE_SESSION_ACCESS_TOKEN`
     pub fn session_access_token() -> Option<String> {
         Self::get_non_empty("CC_SESSION_TOKEN")
+            .or_else(|| Self::get_non_empty("CLAUDE_CODE_SESSION_ACCESS_TOKEN"))
     }
 
     /// Custom config directory (`CC_CONFIG_DIR`).
