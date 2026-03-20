@@ -13,7 +13,14 @@ use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 
 /// Maximum number of concurrent tool executions.
-const MAX_CONCURRENCY: usize = 10;
+/// Can be overridden via CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY env var.
+const MAX_CONCURRENCY: usize = {
+    if let Ok(val) = std::env::var("CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY") {
+        val.parse().unwrap_or(10)
+    } else {
+        10
+    }
+};
 
 /// A tool use request to be dispatched.
 #[derive(Debug, Clone)]
