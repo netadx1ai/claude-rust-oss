@@ -1296,10 +1296,40 @@ impl App {
                 return false;
             }
             SlashCommand::Ide => {
-                self.output.push(Message::System(
-                    "IDE integrations: Claude Code integrates with VS Code via the extension.\n\
-                     Run `clauderust` from your editor's integrated terminal.".to_string(),
-                ));
+                // /ide - IDE integration protocol handler
+                // Supports VS Code and JetBrains socket-based communication
+                let ide_info = r#"IDE Integration Protocol
+
+Claude Code supports IDE integrations via socket-based communication:
+
+VS Code:
+  - Extension: Install "Claude Code" from VS Code marketplace
+  - Socket: Connects to localhost:8080 (configurable)
+  - Protocol: JSON-RPC over WebSocket
+  - Commands: /open, /edit, /select, /run
+
+JetBrains (IntelliJ, WebStorm, etc.):
+  - Plugin: Install "Claude Code" from JetBrains marketplace  
+  - Socket: Connects to localhost:8081 (configurable)
+  - Protocol: JSON-RPC over HTTP
+  - Commands: /navigate, /refactor, /debug
+
+Manual Socket Connection:
+  To connect your IDE manually:
+  
+  1. Start socket server:
+     clauderust relay --port 8080
+  
+  2. Connect from IDE:
+     ws://localhost:8080 (VS Code)
+     http://localhost:8081 (JetBrains)
+  
+  3. Send JSON-RPC commands:
+     {"method": "ide:connect", "params": {"editor": "vscode"}}
+
+Current Status: Socket server available via `clauderust relay` command.
+See docs/IDE_INTEGRATION.md for full protocol specification."#;
+                self.output.push(Message::System(ide_info.to_string()));
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
             }

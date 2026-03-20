@@ -123,7 +123,10 @@ impl Tool for GrepTool {
         Ok(())
     }
 
-    async fn execute(&self, input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
+    async fn execute(&self, mut input: serde_json::Value, ctx: &mut ToolContext) -> Result<ToolResult> {
+        // Normalize input parameter aliases (JS parity).
+        normalize_grep_input(&mut input);
+
         let pattern = input["pattern"].as_str().unwrap_or("").to_string();
         let search_path = input
             .get("path")
@@ -660,4 +663,67 @@ fn make_paths_relative(output: &str, cwd: &std::path::Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Normalize input parameter aliases for the Grep tool.
+///
+/// Supports aliases matching the JS Claude Code implementation:
+/// - c → -C, C → -C, a → -A, A → -A, b → -B, B → -B
+/// - n → -n, i → -i
+/// - include → glob, regex → pattern, search → pattern
+/// - directory → path
+fn normalize_grep_input(input: &mut serde_json::Value) {
+    let Some(obj) = input.as_object_mut() else { return };
+    
+    // Context aliases: c, C → -C
+    if let Some(val) = obj.remove("c") {
+        obj.entry("-C").or_insert(val);
+    }
+    if let Some(val) = obj.remove("C") {
+        obj.entry("-C").or_insert(val);
+    }
+    
+    // After context: a → -A, A → -A
+    if let Some(val) = obj.remove("a") {
+        obj.entry("-A").or_insert(val);
+    }
+    if let Some(val) = obj.remove("A") {
+        obj.entry("-A").or_insert(val);
+    }
+    
+    // Before context: b → -B, B → -B
+    if let Some(val) = obj.remove("b") {
+        obj.entry("-B").or_insert(val);
+    }
+    if let Some(val) = obj.remove("B") {
+        obj.entry("-B").or_insert(val);
+    }
+    
+    // Line numbers: n → -n
+    if let Some(val) = obj.remove("n") {
+        obj.entry("-n").or_insert(val);
+    }
+    
+    // Case insensitive: i → -i
+    if let Some(val) = obj.remove("i") {
+        obj.entry("-i").or_insert(val);
+    }
+    
+    // Pattern aliases: regex, search → pattern
+    if let Some(val) = obj.remove("regex") {
+        obj.entry("pattern").or_insert(val);
+    }
+    if let Some(val) = obj.remove("search") {
+        obj.entry("pattern").or_insert(val);
+    }
+    
+    // Glob alias: include → glob
+    if let Some(val) = obj.remove("include") {
+        obj.entry("glob").or_insert(val);
+    }
+    
+    // Path alias: directory → path
+    if let Some(val) = obj.remove("directory") {
+        obj.entry("path").or_insert(val);
+    }
 }
