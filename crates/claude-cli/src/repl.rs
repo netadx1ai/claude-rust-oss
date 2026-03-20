@@ -746,15 +746,18 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                                 }),
                             }
                         }
+                        AgentEvent::StreamingThinking { thinking } => {
+                            TuiAgentEvent::ThinkingText(thinking)
+                        }
                         // Events that don't need TUI forwarding.
                         AgentEvent::TurnStarted { .. }
                         | AgentEvent::Compacting
-                        | AgentEvent::CompactionDone
-                        | AgentEvent::StreamingThinking { .. } => continue,
-                        
+                        | AgentEvent::CompactionDone => continue,
+
                         // Signal TUI that the assistant turn is complete.
                         AgentEvent::TurnCompleted { .. } | AgentEvent::Completed { .. } => {
                             let _ = bridge_tui_tx.send(TuiAgentEvent::AssistantDone);
+                            let _ = bridge_tui_tx.send(TuiAgentEvent::ThinkingDone);
                             continue;
                         }
                     };

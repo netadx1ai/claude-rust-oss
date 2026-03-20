@@ -1589,6 +1589,7 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 if self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution {
                     self.dirty = true; // Always redraw during streaming/tool execution
                     self.output.tick_spinner();
+                    self.output.tick_thinking();
                     // Update terminal title with spinner.
                     let spinner_char = crate::output::SPINNER_FRAMES
                         .get(self.status.spinner_frame)
@@ -2528,6 +2529,12 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 self.status.mode = AppMode::Input;
                 self.output.scroll_to_bottom();
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
+            }
+            AgentEvent::ThinkingText(text) => {
+                self.output.push_thinking_progress(text, false);
+            }
+            AgentEvent::ThinkingDone => {
+                self.output.finish_thinking_progress();
             }
             AgentEvent::ToolUse {
                 tool_id,

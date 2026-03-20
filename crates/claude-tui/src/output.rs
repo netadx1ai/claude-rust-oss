@@ -209,6 +209,14 @@ pub enum Message {
         text: String,
         collapsed: bool,
     },
+    /// A thinking block currently streaming (with animation).
+    ThinkingProgress {
+        text: String,
+        /// Character index for text roll animation.
+        roll_index: usize,
+        /// Spinner frame for the "Thinking..." header animation.
+        spinner_frame: usize,
+    },
     /// A tool invocation header.
     ToolUse {
         tool_name: String,
@@ -304,6 +312,27 @@ impl OutputState {
         }
     }
 
+    /// Advance thinking progress animation (text roll + spinner).
+    pub fn tick_thinking(&mut self) {
+        let mut found = false;
+        for msg in &mut self.messages {
+            if let Message::ThinkingProgress { text, roll_index, spinner_frame } = msg {
+                // Advance spinner
+                *spinner_frame = (*spinner_frame + 1) % SPINNER_FRAMES.len();
+                // Advance text roll - show more characters each tick
+                let text_len = text.len();
+                if *roll_index < text_len {
+                    // Roll in ~20 chars per tick for smooth effect
+                    *roll_index = (*roll_index + 20).min(text_len);
+                }
+                found = true;
+            }
+        }
+        if found {
+            self.dirty = true;
+        }
+    }
+
     /// Clear all messages and reset scroll position.
     pub fn clear(&mut self) {
         self.messages.clear();
@@ -342,6 +371,52 @@ impl OutputState {
         if self.auto_scroll {
             self.scroll_offset = u32::MAX;
         }
+    }
+
+    /// Push or update a thinking progress block (with animation).
+    pub fn push_thinking_progress(&mut self, text: String, done: bool) {
+        // Check if we already have a ThinkingProgress message at the end
+        let mut found = false;
+        if let Some(Message::ThinkingProgress { text: existing_text, roll_index, spinner_frame: _ }) = self.messages.last_mut() {
+            // Update existing thinking progress
+            *existing_text = text.clone();
+            if done {
+                // Show all text when done
+                *roll_index = text.len();
+            } else {
+                // Keep current roll index - let tick_thinking advance it
+                // But ensure it doesn't exceed new text length
+                *roll_index = (*roll_index).min(text.len());
+            }
+            found = true;
+        }
+        
+        if !found {
+            // Create new thinking progress message
+            // Start with 0 characters visible for dramatic roll-in effect
+            self.messages.push(Message::ThinkingProgress {
+                text,
+                roll_index: 0,
+                spinner_frame: 0,
+            });
+        }
+        
+        self.dirty = true;
+        if self.auto_scroll {
+            self.scroll_offset = u32::MAX;
+        }
+    }
+
+    /// Convert thinking progress to final thinking block.
+    pub fn finish_thinking_progress(&mut self) {
+        // Convert the last ThinkingProgress to a Thinking block
+        if let Some(Message::ThinkingProgress { text, .. }) = self.messages.pop() {
+            self.messages.push(Message::Thinking {
+                text,
+                collapsed: false, // Auto-expand when complete
+            });
+        }
+        self.dirty = true;
     }
 
     /// Toggle collapsed state of a thinking message at the given index.
@@ -499,6 +574,18 @@ impl OutputWidgetBuilder<'_> {
                             ),
                         ]));
                     } else {
+                        // Expanded thinking with bordered box
+                        let content_lines: Vec<&str> = text.lines().collect();
+                        
+                        // Calculate box width based on content
+                        let max_content_width = content_lines.iter()
+                            .map(|line| line.width())
+                            .max()
+                            .unwrap_or(20)
+                            .min(80);
+                        let box_width = (max_content_width + 4).max(30);
+                        
+                        // Header
                         lines.push(Line::from(vec![
                             Span::styled(
                                 "\u{25BC} ".to_string(), // ▼
@@ -511,15 +598,116 @@ impl OutputWidgetBuilder<'_> {
                                     .add_modifier(Modifier::ITALIC),
                             ),
                         ]));
-                        for line in text.lines() {
+                        
+                        // Top border
+                        lines.push(Line::styled(
+                            format!("╭{}╮", "─".repeat(box_width - 2)),
+                            Style::default().fg(self.colors.dim),
+                        ));
+                        
+                        // Content lines with side borders
+                        for content_line in &content_lines {
+                            let padded = format!("│ {:<width$} │", content_line, width = box_width - 4);
                             lines.push(Line::styled(
-                                format!("  {line}"),
+                                padded,
                                 Style::default()
                                     .fg(self.colors.dim)
                                     .add_modifier(Modifier::ITALIC),
                             ));
                         }
+                        
+                        // Bottom border
+                        lines.push(Line::styled(
+                            format!("╰{}╯", "─".repeat(box_width - 2)),
+                            Style::default().fg(self.colors.dim),
+                        ));
                     }
+                    lines.push(Line::raw(String::new()));
+                }
+                Message::ThinkingProgress { text, roll_index, spinner_frame } => {
+                    // Animated thinking header with spinner
+                    let spinner_char = SPINNER_FRAMES
+                        .get(*spinner_frame)
+                        .copied()
+                        .unwrap_or(SPINNER_FRAMES[0]);
+
+                    // Animated dots for "Thinking..."
+                    let dot_count = (*spinner_frame % 4) as usize;
+                    let dots = ".".repeat(dot_count);
+
+                    // Text roll animation - show characters progressively
+                    let visible_text = text.chars().take(*roll_index).collect::<String>();
+                    let content_lines: Vec<&str> = visible_text.lines().collect();
+                    
+                    // Calculate box width based on content
+                    let max_content_width = content_lines.iter()
+                        .map(|line| line.width())
+                        .max()
+                        .unwrap_or(20)
+                        .min(80); // Cap at 80 chars
+                    let box_width = (max_content_width + 4).max(30); // Min 30 chars wide
+                    
+                    // Top border with header
+                    let header = format!(" Thinking{dots} ");
+                    let header_line = format!("╭─{}─ {} {}", 
+                        "─".repeat((box_width - header.len() - 4).max(0)),
+                        spinner_char,
+                        header
+                    );
+                    lines.push(Line::styled(
+                        format!("{header_line}{}", "─".repeat(box_width - header_line.len())),
+                        Style::default().fg(self.colors.spinner),
+                    ));
+                    
+                    // Content lines with side borders
+                    for content_line in &content_lines {
+                        let padded = format!("│ {:<width$} │", content_line, width = box_width - 4);
+                        lines.push(Line::styled(
+                            padded,
+                            Style::default()
+                                .fg(self.colors.accent)
+                                .add_modifier(Modifier::ITALIC),
+                        ));
+                    }
+                    
+                    // Empty content placeholder
+                    if content_lines.is_empty() {
+                        let placeholder = format!("│ {:<width$} │", "", width = box_width - 4);
+                        lines.push(Line::styled(
+                            placeholder,
+                            Style::default().fg(self.colors.dim),
+                        ));
+                    }
+                    
+                    // Show cursor at end of visible text if roll is not complete
+                    if *roll_index < text.len() {
+                        let last_line_len = content_lines.last().map(|s| s.width()).unwrap_or(0);
+                        let cursor_line = format!("│ {:<width$} │", 
+                            format!("{}█", " ".repeat(last_line_len)),
+                            width = box_width - 4
+                        );
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                cursor_line[..cursor_line.len() - 2].to_string(),
+                                Style::default(),
+                            ),
+                            Span::styled(
+                                "█",
+                                Style::default().fg(self.colors.spinner).add_modifier(Modifier::RAPID_BLINK),
+                            ),
+                            Span::styled(
+                                " │",
+                                Style::default(),
+                            ),
+                        ]));
+                    }
+                    
+                    // Bottom border
+                    lines.push(Line::styled(
+                        format!("╰{}╯", "─".repeat(box_width - 2)),
+                        Style::default().fg(self.colors.spinner),
+                    ));
+                    
                     lines.push(Line::raw(String::new()));
                 }
                 Message::ToolUse {

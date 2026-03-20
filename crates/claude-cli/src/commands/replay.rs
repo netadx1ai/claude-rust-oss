@@ -113,6 +113,7 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
     use claude_core::events::AgentEvent;
     match event {
         AgentEvent::StreamingText { text } => Some(TuiAgentEvent::AssistantText(text)),
+        AgentEvent::StreamingThinking { thinking } => Some(TuiAgentEvent::ThinkingText(thinking)),
         AgentEvent::ToolUseStarted { id, name, input } => {
             let desc = format!(
                 "{} {}",
@@ -167,7 +168,6 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Compacting
         | AgentEvent::CompactionDone
-        | AgentEvent::StreamingThinking { .. }
         | AgentEvent::UserQuestionNeeded { .. } => None,
     }
 }

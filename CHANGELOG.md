@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.17.3] - 2026-03-20
+
+### ✨ Thinking Animation with Text Roll Effect
+
+#### Added
+- **tui**: `ThinkingProgress` message type with animated rendering
+- **tui**: Text roll (typing) animation for thinking content
+- **tui**: Bordered box container for thinking blocks (responsive width)
+- **tui**: Animated spinner + dots in thinking header
+- **tui**: Blinking cursor at end of rolling text
+- **events**: `ThinkingText(String)` and `ThinkingDone` event variants
+- **core**: Forward `StreamingThinking` events from agent to TUI
+
+#### Changed
+- **tui**: Thinking blocks now render with bordered box when expanded
+- **tui**: `tick_thinking()` advances text roll (~20 chars/tick) and spinner
+- **cli**: Bridge forwards `StreamingThinking` to TUI as `ThinkingText`
+- **cli**: `ThinkingDone` sent on turn completion
+
+#### Visual Effect
+```
+╭────────────── ⠋ Thinking... ───────────────╮
+│ This is the thinking content that rolls   │
+│ in character by character with a blinking │
+│ cursor█                                   │
+╰────────────────────────────────────────────╯
+```
+
+#### Technical Details
+- **Text Roll**: Characters appear progressively for typing effect
+- **Spinner**: 10-frame Braille spinner animation
+- **Dots**: Animated dots cycle (0-3 dots) in header
+- **Box**: Dynamic width based on content (30-80 chars)
+- **Cursor**: Rapid blink block cursor during streaming
+
+### 🐛 Bug Fixes
+- **tools**: Bash tool exit code -1 on macOS — `resolve_shell()` now returns full shell paths (`/bin/bash`, `/bin/zsh`, etc.) for sandbox-exec compatibility
+
+---
+
 ## [0.17.2] - 2026-03-20
 
 ### ♻️ Restored Agent Swarm Fields

@@ -283,15 +283,32 @@ impl ToolContext {
     ///
     /// Priority: `preferred_shell` field > `SHELL` env var > "bash".
     /// Only allows known shells: bash, zsh, sh, fish.
+    /// Returns the full path to the shell for compatibility with sandbox-exec.
     pub fn resolve_shell(&self) -> String {
-        // If preferred_shell is set, use it directly.
+        // Helper to get full path for known shells.
+        fn get_shell_path(shell_name: &str) -> Option<String> {
+            match shell_name {
+                "bash" => Some("/bin/bash".to_string()),
+                "zsh" => Some("/bin/zsh".to_string()),
+                "sh" => Some("/bin/sh".to_string()),
+                "fish" => {
+                    // fish may not be in standard location, try PATH.
+                    which::which("fish")
+                        .ok()
+                        .map(|p| p.to_string_lossy().to_string())
+                }
+                _ => None,
+            }
+        }
+
+        // If preferred_shell is set, use it.
         if let Some(ref pref) = self.preferred_shell {
             let shell_name = std::path::Path::new(pref.as_str())
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(pref.as_str());
-            if matches!(shell_name, "bash" | "zsh" | "sh" | "fish") {
-                return shell_name.to_string();
+            if let Some(path) = get_shell_path(shell_name) {
+                return path;
             }
             // Unknown shell, fall through.
         }
@@ -302,12 +319,13 @@ impl ToolContext {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(&env_shell);
-            if matches!(shell_name, "bash" | "zsh" | "sh" | "fish") {
-                return shell_name.to_string();
+            if let Some(path) = get_shell_path(shell_name) {
+                return path;
             }
         }
 
-        "bash".to_string()
+        // Default to bash.
+        "/bin/bash".to_string()
     }
 }
 

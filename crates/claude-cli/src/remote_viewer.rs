@@ -332,6 +332,7 @@ fn handle_relay_event(
 fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
     match event {
         CoreAgentEvent::StreamingText { text } => Some(TuiAgentEvent::AssistantText(text)),
+        CoreAgentEvent::StreamingThinking { thinking } => Some(TuiAgentEvent::ThinkingText(thinking)),
 
         CoreAgentEvent::ToolUseStarted { id, name, input } => {
             let desc = format!(
@@ -397,7 +398,6 @@ fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
 
         // Internal lifecycle events — no TUI representation needed.
         CoreAgentEvent::TurnStarted { .. }
-        | CoreAgentEvent::StreamingThinking { .. }
         | CoreAgentEvent::Compacting
         | CoreAgentEvent::CompactionDone
         | CoreAgentEvent::UserQuestionNeeded { .. } => None,

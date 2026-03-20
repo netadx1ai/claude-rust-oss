@@ -16,6 +16,10 @@ pub enum AgentEvent {
     AssistantText(String),
     /// The assistant finished its current turn.
     AssistantDone,
+    /// A chunk of thinking text arrived (streaming).
+    ThinkingText(String),
+    /// Thinking is complete.
+    ThinkingDone,
     /// A tool invocation is about to happen.
     ToolUse {
         tool_id: String,
