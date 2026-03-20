@@ -13,22 +13,10 @@ use ratatui::{
 
 use crate::theme::ThemeColors;
 
-// ── Thinking Status with Heartbeat Animation ────────────────────────────────────
+// ── Thinking Status with Quotes and Timer ────────────────────────────────────
 
-/// Slow heartbeat spinner frames (8 frames for very slow, calm animation).
-pub const HEARTBEAT_FRAMES: &[char] = &[
-    '⠸', // ⠸
-    '⠴', // ⠴
-    '⠦', // ⠦
-    '⠧', // ⠧
-    '⠇', // ⠇
-    '⠏', // ⠏
-    '⠋', // ⠋
-    '⠙', // ⠙
-];
-
-/// Rolling quotes/thoughts to show while waiting.
-pub const WAITING_QUOTES: &[&str] = &[
+/// Rolling quotes/thoughts to show while working.
+pub const WORKING_QUOTES: &[&str] = &[
     "Reading your message...",
     "Thinking about this...",
     "Let me consider...",
@@ -37,30 +25,21 @@ pub const WAITING_QUOTES: &[&str] = &[
     "Gathering thoughts...",
     "Analyzing...",
     "Working on it...",
+    "Almost there...",
+    "Just a second...",
 ];
 
-/// Thinking status widget with slow heartbeat animation.
+/// Thinking status widget with quotes and elapsed time.
 pub struct ThinkingStatusWidget<'a> {
-    text: Option<&'a str>,
-    spinner_frame: usize,
     quote_index: usize,
+    elapsed_secs: u64,
     colors: &'a ThemeColors,
 }
 
 impl Widget for ThinkingStatusWidget<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let spinner_char = HEARTBEAT_FRAMES
-            .get(self.spinner_frame)
-            .copied()
-            .unwrap_or(HEARTBEAT_FRAMES[0]);
-        
-        // Show quote if no thinking text, otherwise show thinking text
-        let content = if let Some(text) = self.text {
-            format!(" {} {}", spinner_char, text)
-        } else {
-            let quote = WAITING_QUOTES.get(self.quote_index).unwrap_or(&WAITING_QUOTES[0]);
-            format!(" {} \"{}\"", spinner_char, quote)
-        };
+        let quote = WORKING_QUOTES.get(self.quote_index).unwrap_or(&WORKING_QUOTES[0]);
+        let content = format!("⠸ \"{}\" ({}s)", quote, self.elapsed_secs);
         
         let paragraph = Paragraph::new(Line::from(vec![
             Span::styled(
@@ -75,8 +54,8 @@ impl Widget for ThinkingStatusWidget<'_> {
 }
 
 impl<'a> ThinkingStatusWidget<'a> {
-    pub fn new(text: Option<&'a str>, spinner_frame: usize, quote_index: usize, colors: &'a ThemeColors) -> Self {
-        Self { text, spinner_frame, quote_index, colors }
+    pub fn new(quote_index: usize, elapsed_secs: u64, colors: &'a ThemeColors) -> Self {
+        Self { quote_index, elapsed_secs, colors }
     }
 }
 

@@ -1589,7 +1589,7 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 if self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution {
                     self.dirty = true; // Always redraw during streaming/tool execution
                     self.output.tick_spinner();
-                    self.output.tick_thinking();
+                    self.output.tick_timer();
                     // Update terminal title with spinner.
                     let spinner_char = crate::output::SPINNER_FRAMES
                         .get(self.status.spinner_frame)
@@ -1736,7 +1736,7 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                             self.output.push(Message::User(text.clone()));
                             self.mode = AppMode::Streaming;
                             self.status.mode = AppMode::Streaming;
-                            // Don't show waiting in output - it's shown in thinking_status line
+                            self.output.set_working(true);
                             let _ = self.user_tx.send(UserMessage::Prompt(text));
                         }
                     }
@@ -2512,16 +2512,11 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             }
             AgentEvent::AssistantDone => {
                 self.output.finish_streaming();
+                self.output.set_working(false);
                 self.last_agent_event = None;
                 self.mode = AppMode::Input;
                 self.status.mode = AppMode::Input;
                 notify_completion("Claude", "Agent turn complete", self.notifications_enabled);
-            }
-            AgentEvent::ThinkingText(text) => {
-                self.output.push_thinking_progress(text, false);
-            }
-            AgentEvent::ThinkingDone => {
-                self.output.finish_thinking_progress();
             }
             AgentEvent::ToolUse {
                 tool_id,
@@ -2537,6 +2532,7 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 });
                 // Also add a progress indicator.
                 self.output.push_tool_progress(tool_name, description);
+                self.output.set_working(true);
                 self.mode = AppMode::ToolExecution;
                 self.status.mode = AppMode::ToolExecution;
             }
@@ -2642,17 +2638,15 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             frame.render_widget(output_widget, layout.output);
         }
 
-        // Thinking/waiting status with heartbeat animation (shows when working).
-        let thinking_text = self.output.get_thinking_status();
-        let spinner_frame = self.output.get_spinner_frame();
-        let quote_index = self.output.get_quote_index();
-        let thinking_widget = crate::bottom_panel::ThinkingStatusWidget::new(
-            thinking_text,
-            spinner_frame,
-            quote_index,
-            &self.colors,
-        );
-        frame.render_widget(thinking_widget, layout.thinking_status);
+        // Thinking/waiting status with quotes and timer (shows when working).
+        if self.output.is_working() {
+            let thinking_widget = crate::bottom_panel::ThinkingStatusWidget::new(
+                self.output.get_quote_index(),
+                self.output.get_elapsed_secs(),
+                &self.colors,
+            );
+            frame.render_widget(thinking_widget, layout.thinking_status);
+        }
 
         // Session separator.
         let session_widget = crate::bottom_panel::SessionSeparatorWidget::new(

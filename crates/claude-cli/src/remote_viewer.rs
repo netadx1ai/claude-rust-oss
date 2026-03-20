@@ -332,7 +332,10 @@ fn handle_relay_event(
 fn map_core_event(event: CoreAgentEvent) -> Option<TuiAgentEvent> {
     match event {
         CoreAgentEvent::StreamingText { text } => Some(TuiAgentEvent::AssistantText(text)),
-        CoreAgentEvent::StreamingThinking { thinking } => Some(TuiAgentEvent::ThinkingText(thinking)),
+        CoreAgentEvent::StreamingThinking { thinking: _ } => {
+            // Ignore thinking events - we just show quotes and timer
+            None
+        },
 
         CoreAgentEvent::ToolUseStarted { id, name, input } => {
             let desc = format!(

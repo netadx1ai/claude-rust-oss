@@ -746,8 +746,9 @@ pub async fn run(cli: &Cli, permission_mode: claude_permissions::PermissionMode)
                                 }),
                             }
                         }
-                        AgentEvent::StreamingThinking { thinking } => {
-                            TuiAgentEvent::ThinkingText(thinking)
+                        AgentEvent::StreamingThinking { thinking: _ } => {
+                            // Ignore thinking events - we just show quotes and timer
+                            continue;
                         }
                         // Events that don't need TUI forwarding.
                         AgentEvent::TurnStarted { .. }

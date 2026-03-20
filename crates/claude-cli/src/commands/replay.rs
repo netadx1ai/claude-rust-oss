@@ -113,7 +113,10 @@ fn agent_event_to_tui(event: claude_core::events::AgentEvent) -> Option<TuiAgent
     use claude_core::events::AgentEvent;
     match event {
         AgentEvent::StreamingText { text } => Some(TuiAgentEvent::AssistantText(text)),
-        AgentEvent::StreamingThinking { thinking } => Some(TuiAgentEvent::ThinkingText(thinking)),
+        AgentEvent::StreamingThinking { thinking: _ } => {
+            // Ignore thinking events - we just show quotes and timer
+            None
+        },
         AgentEvent::ToolUseStarted { id, name, input } => {
             let desc = format!(
                 "{} {}",

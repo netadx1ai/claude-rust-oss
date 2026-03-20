@@ -210,14 +210,6 @@ pub enum Message {
         text: String,
         collapsed: bool,
     },
-    /// A thinking block currently streaming (with animation).
-    ThinkingProgress {
-        text: String,
-        /// Character index for text roll animation.
-        roll_index: usize,
-        /// Spinner frame for the "Thinking..." header animation.
-        spinner_frame: usize,
-    },
     /// A tool invocation header.
     ToolUse {
         tool_name: String,
@@ -252,21 +244,20 @@ pub enum Message {
 pub struct OutputState {
     /// All messages in order.
     pub messages: Vec<Message>,
-    /// Currently streaming assistant text buffer (appended to last
-    /// Assistant message).
-    streaming_buf: String,
-    /// Current spinner frame for animations.
-    spinner_frame: usize,
-    /// Current quote index for waiting messages.
-    quote_index: usize,
-    /// Cached rendered lines — invalidated when `dirty` is true.
-    line_cache: Vec<Line<'static>>,
-    /// Viewport width used for the cached visual line count.
+    /// Currently streaming assistant text buffer.
+    pub streaming_buf: String,
+    /// Cached rendered lines.
+    pub line_cache: Vec<Line<'static>>,
+    /// Viewport width for cache.
     pub cached_width: u16,
-    /// Whether the line cache needs rebuilding.
-    dirty: bool,
-    /// Whether any work is in progress (thinking or tool execution).
-    is_working: bool,
+    /// Whether cache needs rebuilding.
+    pub dirty: bool,
+    /// Whether agent is currently working (shows status bar).
+    pub is_working: bool,
+    /// Quote index for rotating messages.
+    pub quote_index: usize,
+    /// Elapsed time in seconds since work started.
+    pub elapsed_secs: u64,
 }
 
 impl Default for OutputState {
@@ -280,34 +271,49 @@ impl OutputState {
         Self {
             messages: Vec::new(),
             streaming_buf: String::new(),
-            spinner_frame: 0,
             quote_index: 0,
             line_cache: Vec::new(),
             cached_width: 0,
             dirty: true,
             is_working: false,
+            elapsed_secs: 0,
         }
     }
 
-    /// Set working status (shows thinking status line when true).
+    /// Set working status and reset timer.
     pub fn set_working(&mut self, working: bool) {
         self.is_working = working;
+        if working {
+            self.elapsed_secs = 0;
+            self.quote_index = 0;
+        }
         self.dirty = true;
     }
 
-    /// Check if any work is in progress.
-    pub fn is_working(&self) -> bool {
-        self.is_working
+    /// Tick the timer (call every second when working).
+    pub fn tick_timer(&mut self) {
+        if self.is_working {
+            self.elapsed_secs += 1;
+            // Rotate quote every 2 seconds
+            if self.elapsed_secs % 2 == 0 {
+                self.quote_index = (self.quote_index + 1) % crate::bottom_panel::WORKING_QUOTES.len();
+            }
+        }
     }
 
-    /// Get current quote index for waiting status.
+    /// Get current quote index.
     pub fn get_quote_index(&self) -> usize {
         self.quote_index
     }
 
-    /// Get current spinner frame for animation.
-    pub fn get_spinner_frame(&self) -> usize {
-        self.spinner_frame
+    /// Get elapsed time in seconds.
+    pub fn get_elapsed_secs(&self) -> u64 {
+        self.elapsed_secs
+    }
+
+    /// Check if working (should show status bar).
+    pub fn is_working(&self) -> bool {
+        self.is_working
     }
 
     /// Whether the line cache needs rebuilding.
@@ -317,76 +323,17 @@ impl OutputState {
 
     /// Advance spinner animation by one tick.
     pub fn tick_spinner(&mut self) {
-        self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
-        // Update any in-progress tool messages (only mark dirty if found).
+        // Update any in-progress tool messages
         let mut found = false;
         for msg in &mut self.messages {
             if let Message::ToolProgress { spinner_frame, .. } = msg {
-                *spinner_frame = self.spinner_frame;
+                *spinner_frame = (*spinner_frame + 1) % SPINNER_FRAMES.len();
                 found = true;
             }
         }
         if found {
             self.dirty = true;
         }
-    }
-
-    /// Advance thinking progress animation (text roll + spinner).
-    /// Animation is intentionally slow for a calm, professional feel.
-    pub fn tick_thinking(&mut self) {
-        let mut found = false;
-        for msg in &mut self.messages {
-            if let Message::ThinkingProgress { text, roll_index, spinner_frame } = msg {
-                // Advance spinner very slowly (every 10 ticks for calm pace)
-                *spinner_frame = (*spinner_frame + 1) % crate::bottom_panel::HEARTBEAT_FRAMES.len();
-                // Advance text roll - show more characters each tick
-                let text_len = text.len();
-                if *roll_index < text_len {
-                    // Roll in ~10 chars per tick for smooth effect
-                    *roll_index = (*roll_index + 10).min(text_len);
-                }
-                found = true;
-            }
-        }
-        // Always advance spinner_frame for waiting status (very slow - every 10 ticks)
-        self.spinner_frame = (self.spinner_frame + 1) % crate::bottom_panel::HEARTBEAT_FRAMES.len();
-        // Advance quote index slowly (every 20 ticks, ~1.5 seconds at 15 FPS)
-        if self.spinner_frame == 0 {
-            self.quote_index = (self.quote_index + 1) % crate::bottom_panel::WAITING_QUOTES.len();
-        }
-        if found {
-            self.dirty = true;
-        }
-    }
-
-    /// Get the current thinking/waiting status for display above input.
-    /// Returns Some(thinking_text) if thinking content exists, None for quote mode.
-    pub fn get_thinking_status(&self) -> Option<&str> {
-        // Check if there are any ToolProgress messages (tools still executing)
-        let has_pending_tools = self.messages.iter().any(|msg| matches!(msg, Message::ToolProgress { .. }));
-        
-        // Also check for ThinkingProgress
-        let has_thinking = self.messages.iter().any(|msg| matches!(msg, Message::ThinkingProgress { .. }));
-        
-        // Only show thinking status if work is in progress
-        if !self.is_working && !has_pending_tools && !has_thinking {
-            return None;
-        }
-        
-        // Check if the last message is ThinkingProgress
-        if let Some(Message::ThinkingProgress { text, roll_index, .. }) = self.messages.iter().rev().find(|m| matches!(m, Message::ThinkingProgress { .. })) {
-            let visible_text = text.chars().take(*roll_index).collect::<String>();
-            if !visible_text.is_empty() {
-                return Some(Box::leak(visible_text.into_boxed_str()));
-            }
-        }
-        
-        // If we have pending tools but no thinking text, use quote mode
-        if has_pending_tools || has_thinking {
-            return None; // Use quote mode
-        }
-        
-        None
     }
 
     /// Clear all messages and reset position.
@@ -422,46 +369,6 @@ impl OutputState {
         self.dirty = true;
     }
 
-    /// Push or update a thinking progress block (with animation).
-    pub fn push_thinking_progress(&mut self, text: String, done: bool) {
-        // Set working status
-        self.is_working = true;
-        
-        // Check if we already have a ThinkingProgress message at the end
-        let mut found = false;
-        if let Some(Message::ThinkingProgress { text: existing_text, roll_index, spinner_frame: _ }) = self.messages.last_mut() {
-            // Update existing thinking progress
-            *existing_text = text.clone();
-            if done {
-                // Show all text when done
-                *roll_index = text.len();
-            } else {
-                // Keep current roll index - let tick_thinking advance it
-                // But ensure it doesn't exceed new text length
-                *roll_index = (*roll_index).min(text.len());
-            }
-            found = true;
-        }
-        
-        if !found {
-            // Create new thinking progress message
-            // Start with 0 characters visible for dramatic roll-in effect
-            self.messages.push(Message::ThinkingProgress {
-                text,
-                roll_index: 0,
-                spinner_frame: 0,
-            });
-        }
-        
-        self.dirty = true;
-    }
-
-    /// Convert thinking progress to final thinking block.
-    pub fn finish_thinking_progress(&mut self) {
-        // Working status stays true until assistant responds
-        self.dirty = true;
-    }
-
     /// Push a tool-in-progress message (will show spinner).
     pub fn push_tool_progress(&mut self, tool_name: String, description: String) {
         // Set working status
@@ -470,7 +377,7 @@ impl OutputState {
         self.messages.push(Message::ToolProgress {
             tool_name,
             description,
-            spinner_frame: self.spinner_frame,
+            spinner_frame: 0,
         });
         self.dirty = true;
     }
@@ -617,9 +524,6 @@ impl OutputWidgetBuilder<'_> {
                         }
                     }
                     lines.push(Line::raw(String::new()));
-                }
-                Message::ThinkingProgress { .. } => {
-                    // ThinkingProgress is shown in the status line above input, not in output
                 }
                 Message::ToolUse {
                     tool_name,
