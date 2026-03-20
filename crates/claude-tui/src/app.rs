@@ -1542,10 +1542,6 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
     fn prepare_output(&mut self, terminal: &Terminal<CrosstermBackend<io::Stdout>>) {
         if let Ok(size) = terminal.size() {
             let width = size.width;
-            // Skip if cache is clean and terminal width hasn't changed.
-            if !self.output.is_dirty() && self.output.cached_width == width {
-                return;
-            }
             let area = Rect::new(0, 0, width, size.height);
             let layout = compute_layout(area, self.input.line_count() + 2);
             self.output.prepare_and_widget(&self.colors, layout.output.width);
@@ -1586,8 +1582,9 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
                 if self.animation.tick() {
                     self.dirty = true;
                 }
+                // Always redraw during streaming/tool execution for smooth animation
                 if self.mode == AppMode::Streaming || self.mode == AppMode::ToolExecution {
-                    self.dirty = true; // Always redraw during streaming/tool execution
+                    self.dirty = true;
                     self.output.tick_spinner();
                     self.output.tick_timer();
                 } else {
