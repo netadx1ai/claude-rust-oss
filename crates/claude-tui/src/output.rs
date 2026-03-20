@@ -454,6 +454,15 @@ impl OutputState {
         self.dirty = true;
     }
 
+    /// Clear thinking status (called when assistant starts responding).
+    pub fn clear_thinking(&mut self) {
+        // Remove ThinkingProgress from the end if present
+        if let Some(Message::ThinkingProgress { .. }) = self.messages.last() {
+            self.messages.pop();
+            self.dirty = true;
+        }
+    }
+
     /// Toggle collapsed state of a thinking message at the given index.
     pub fn toggle_thinking(&mut self, index: usize) {
         if let Some(Message::Thinking { collapsed, .. }) = self.messages.get_mut(index) {

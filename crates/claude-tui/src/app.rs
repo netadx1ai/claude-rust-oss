@@ -2522,6 +2522,8 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
         self.stall_hint_shown = false;
         match event {
             AgentEvent::AssistantText(text) => {
+                // Clear thinking status when assistant starts responding
+                self.output.clear_thinking();
                 self.output.append_streaming(&text);
             }
             AgentEvent::AssistantDone => {
