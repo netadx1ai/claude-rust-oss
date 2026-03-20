@@ -362,18 +362,30 @@ impl OutputState {
     /// Get the current thinking/waiting status for display above input.
     /// Returns Some(thinking_text) if thinking content exists, None for quote mode.
     pub fn get_thinking_status(&self) -> Option<&str> {
-        if !self.is_working {
+        // Check if there are any ToolProgress messages (tools still executing)
+        let has_pending_tools = self.messages.iter().any(|msg| matches!(msg, Message::ToolProgress { .. }));
+        
+        // Also check for ThinkingProgress
+        let has_thinking = self.messages.iter().any(|msg| matches!(msg, Message::ThinkingProgress { .. }));
+        
+        // Only show thinking status if work is in progress
+        if !self.is_working && !has_pending_tools && !has_thinking {
             return None;
         }
         
         // Check if the last message is ThinkingProgress
-        if let Some(Message::ThinkingProgress { text, roll_index, .. }) = self.messages.last() {
+        if let Some(Message::ThinkingProgress { text, roll_index, .. }) = self.messages.iter().rev().find(|m| matches!(m, Message::ThinkingProgress { .. })) {
             let visible_text = text.chars().take(*roll_index).collect::<String>();
             if !visible_text.is_empty() {
                 return Some(Box::leak(visible_text.into_boxed_str()));
             }
         }
-        // Return None to use quote mode
+        
+        // If we have pending tools but no thinking text, use quote mode
+        if has_pending_tools || has_thinking {
+            return None; // Use quote mode
+        }
+        
         None
     }
 
@@ -454,13 +466,28 @@ impl OutputState {
     pub fn push_tool_progress(&mut self, tool_name: String, description: String) {
         // Set working status
         self.is_working = true;
-        
+
         self.messages.push(Message::ToolProgress {
             tool_name,
             description,
             spinner_frame: self.spinner_frame,
         });
         self.dirty = true;
+    }
+
+    /// Remove a tool progress message when tool completes.
+    pub fn complete_tool_progress(&mut self, tool_name: &str) {
+        // Remove the ToolProgress message for this tool
+        if let Some(pos) = self.messages.iter().position(|msg| {
+            if let Message::ToolProgress { tool_name: name, .. } = msg {
+                name == tool_name
+            } else {
+                false
+            }
+        }) {
+            self.messages.remove(pos);
+            self.dirty = true;
+        }
     }
 
     /// Push an inline image message.

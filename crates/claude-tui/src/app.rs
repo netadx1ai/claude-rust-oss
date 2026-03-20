@@ -2548,11 +2548,13 @@ See docs/IDE_INTEGRATION.md for full protocol specification."#;
             } => {
                 let input_json = self.tool_inputs.remove(&tool_id).flatten();
                 self.output.push(Message::ToolResult {
-                    tool_name,
+                    tool_name: tool_name.clone(),
                     output,
                     is_error,
                     input_json,
                 });
+                // Remove the tool progress indicator
+                self.output.complete_tool_progress(&tool_name);
             }
             AgentEvent::FileEditProposal {
                 file_path,
