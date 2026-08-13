@@ -1,0 +1,7 @@
+[target.aarch64-apple-darwin]
+# Uncomment if you install a faster linker:
+# rustflags = ["-C", "link-arg=-fuse-ld=lld"]    # brew install llvm
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]    # brew install mold
+
+[registries.crates-io]
+protocol = "sparse"

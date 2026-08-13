@@ -1,0 +1,24 @@
+[package]
+name = "claude-skills"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+claude-config = { workspace = true }
+claude-agent = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+glob = { workspace = true }
+regex = { workspace = true }
+git2 = { version = "0.20", features = ["vendored-libgit2"] }
+similar = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

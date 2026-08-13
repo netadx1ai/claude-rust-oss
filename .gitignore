@@ -1,0 +1,63 @@
+# Rust build artifacts
+/target
+*.rs.bk
+*.pdb
+
+# Distribution
+dist/
+
+# Environment and secrets
+.env
+.env.*
+
+# Logs
+*.log
+e2e-logs/
+e2e-sessions/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor / IDE
+.vscode/
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+
+# Claude agent worktrees
+.claude/worktrees/
+
+# Kiro specs
+.kiro/specs/
+.github/workflows/ci.yml
+# CocoIndex Code (ccc)
+/.cocoindex_code/
+
+# Local build target (alternate)
+target-local/
+
+# Internal planning / lessons (not for OSS)
+tasks/
+
+# Build artifacts
+*.rlib
+
+# Kiro (entire dir, not just specs)
+.kiro/
+
+# Claude Code sessions / caches (untracked)
+.claude/sessions/
+.fastembed_cache/
+.memorix/
+
+# Internal docs (not for OSS)
+CLAUDE.md
+QWEN.md
+DEBUG_*.md
+docs/
+.claude/
+.qwen/
+tasks/

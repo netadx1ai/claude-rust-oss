@@ -1,0 +1,26 @@
+[package]
+name = "claude-tui-v2"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+taffy = { workspace = true }
+crossterm = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+unicode-width = { workspace = true }
+similar = { workspace = true }
+base64 = { workspace = true }
+pulldown-cmark = { workspace = true }
+syntect = { workspace = true }
+arboard = { workspace = true }
+image = { workspace = true }
+fuzzy-matcher = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# claude-core = { workspace = true }
+# claude-api = { workspace = true }
+claude-config = { workspace = true }
+claude-skills = { workspace = true }

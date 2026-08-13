@@ -1,0 +1,12 @@
+[application]
+name = "claude-ui"
+default_platform = "web"
+
+[web.app]
+title = "claude-ui"
+
+[web.watcher]
+watch_path = ["src", "assets"]
+
+[web.resource]
+dev = { style = ["assets/main.css"] }
